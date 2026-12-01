@@ -108,7 +108,9 @@ export class BlaxelCloudHostProvider implements CloudHostProvider {
     try {
       return (await sandbox.process.get('dsh-cloud-host')).status === 'running'
     } catch (error) {
-      if (!(error instanceof Error) || !/status 404: process not found/.test(error.message)) throw error
+      // Missing process only. Platform gone codes (WORKLOAD_*) must propagate so
+      // reconnect can classify sandbox-missing instead of treating them as "not running".
+      if (!(error instanceof Error) || !/status 404: process not found/i.test(error.message)) throw error
       return false
     }
   }

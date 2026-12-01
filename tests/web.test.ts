@@ -257,6 +257,54 @@ describe('Blaxel Web routing', () => {
     expect(recreateMissing).not.toHaveBeenCalled()
   })
 
+  it('turns a cloud open WORKLOAD_UNAVAILABLE into sandbox-missing instead of 422', async () => {
+    let route: BlaxelWebRoute | undefined
+    const reconnect = vi.fn(async () => 'ready')
+    const get = vi.fn(() => ({ runtime: { phase: 'ready' } }))
+    const noteGone = vi.fn(async () => true)
+    const discard = vi.fn(async () => undefined)
+    const move = vi.fn(async () => ({ sessionId: 'remote-session', url: 'https://preview.example/new' }))
+    const open = vi.fn(async () => {
+      throw Object.assign(
+        new Error('Sandbox request failed with status 404: {"code":"WORKLOAD_UNAVAILABLE","status":404}'),
+        { status: 404, data: { error: { code: 'WORKLOAD_UNAVAILABLE', status: 404 } } },
+      )
+    })
+    const modelApi = readyModelApi()
+    const ctx = {
+      effect: (setup: () => unknown) => setup(),
+      webServer: { register: (registered: BlaxelWebRoute) => { route = registered; return () => undefined } },
+      ...modelApi,
+      sessionController: {
+        ...modelApi.sessionController,
+        list: vi.fn(async () => ({ items: [{ sessionId: 'remote-session', running: false }] })),
+      },
+      blaxelSessions: {
+        binding: () => ({ cloud: { phase: 'remote', localOrigin: 'http://127.0.0.1:3080' }, sourceRoot: '/repo', title: 'Moved' }),
+        reconnect,
+        get,
+        noteGone,
+        recreateMissing: vi.fn(),
+      },
+    }
+    apply({ connection: { requestRejection: () => undefined }, blaxelCloud: { open, discard, move }, ...ctx } as never)
+    if (route === undefined) throw new Error('Blaxel Web route was not registered')
+
+    const asked = response()
+    await route.handler(request('reconnect', { sessionId: 'remote-session' }), asked.res)
+    expect(asked.status()).toBe(409)
+    expect(asked.body()).toEqual({ ok: false, error: 'sandbox-missing' })
+    expect(noteGone).toHaveBeenCalledOnce()
+    expect(discard).not.toHaveBeenCalled()
+
+    const consented = response()
+    await route.handler(request('reconnect', { sessionId: 'remote-session', recreate: true }), consented.res)
+    expect(consented.status()).toBe(200)
+    expect(consented.body()).toEqual({ ok: true, outcome: 'recreated', url: 'https://preview.example/new' })
+    expect(discard).toHaveBeenCalledWith('remote-session')
+    expect(move).toHaveBeenCalledWith('remote-session', '/repo', 'http://127.0.0.1:3080', 'Moved')
+  })
+
   it('reports host status through the provider and leaves login settings local', async () => {
     let route: BlaxelWebRoute | undefined
     const status = vi.fn(async () => ({ sandboxes: [{ sessionId: 'remote-session', state: 'ready', cloud: { phase: 'remote' } }] }))

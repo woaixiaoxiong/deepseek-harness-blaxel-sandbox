@@ -12,6 +12,8 @@ import { LaunchTracker, type LaunchProgress } from '../web/launch-progress.js'
 import { divergenceReader, type DivergenceResult, type DivergenceSummary } from '../web/divergence.js'
 import { applySandboxPatch } from '../web/local-sync.js'
 import { SandboxBindingStore, type PersistedSandboxBinding, type CloudBinding } from './binding-store.js'
+import { timeMoveSegment } from '../shared/wall-clock.js'
+import { preparingStuckHint } from '../runtime/sandbox-ready.js'
 import {
   createGitWorkspaceSnapshot,
   inspectGitWorkspace,
@@ -67,7 +69,14 @@ export function sandboxRecoveryError(error: unknown, sandboxName: string): { mis
     : typeof candidate?.error === 'string'
       ? candidate.error
       : typeof candidate?.message === 'string' ? candidate.message : String(error)
-  const missing = error instanceof SandboxGoneError
+  // Only a confirmed sandbox lookup (SandboxGoneError) or an explicit Blaxel
+  // workload-gone code may offer destructive recreate. Process/log 404s that
+  // merely say "not found" / "terminated" stay non-missing.
+  const missing = error instanceof SandboxGoneError || (sandboxIsGone(error) && (
+    !(error instanceof Error)
+    || /WORKLOAD_NOT_FOUND|WORKLOAD_UNAVAILABLE|SANDBOX_DELETED|status 404/i.test(detail)
+    || detail === SANDBOX_GONE
+  ))
   return {
     missing,
     message: missing ? SANDBOX_GONE : detail.replaceAll(sandboxName, 'the sandbox'),
@@ -201,7 +210,8 @@ export class BlaxelSessionRuntime extends Service {
       const defaults = await this.settings.defaults()
       const connection = (await this.settings.status()).connection
       if (!connection.authenticated || connection.workspace === undefined) throw new Error('Connect a Blaxel workspace first')
-      snapshot = await createGitWorkspaceSnapshot(await inspectGitWorkspace(inputCwd), this.launch.report)
+      snapshot = await timeMoveSegment('snapshot', async () =>
+        await createGitWorkspaceSnapshot(await inspectGitWorkspace(inputCwd), this.launch.report))
       this.launch.step(kind === 'move' ? 'session' : 'starting')
       const remote = this.ctx.isolate('blaxel').isolate('fs').isolate('subprocess')
       fibers.push(await remote.plugin(BlaxelRuntime, {
@@ -311,10 +321,18 @@ export class BlaxelSessionRuntime extends Service {
     await this.recovery
     const live = this.sessions.get(sessionId)
     if (live !== undefined) {
+      // Force a platform probe: an externally deleted host can still look
+      // `ready`/`remote` until the next throttled status poll.
+      if (live.runtime.phase !== 'failed') await live.runtime.probe(Date.now(), true)
       if (live.runtime.phase !== 'failed') return 'ready'
       // The sandbox vanished while connected: drop the dead backend and recover from the binding.
       this.sessions.delete(sessionId)
+      if (live.runtime.unavailableReason === SANDBOX_GONE) {
+        this.missingSandboxes.add(sessionId)
+        this.recoveryErrors.set(sessionId, SANDBOX_GONE)
+      }
       await live.release().catch(() => undefined)
+      if (this.missingSandboxes.has(sessionId)) return 'missing'
     }
     const binding = this.bindings.get(sessionId)
     if (binding === undefined) throw new Error('This session is local; it has no Blaxel sandbox to reconnect')
@@ -327,6 +345,29 @@ export class BlaxelSessionRuntime extends Service {
     if (this.sessions.has(sessionId)) return 'ready'
     if (this.missingSandboxes.has(sessionId)) return 'missing'
     throw new Error(this.recoveryErrors.get(sessionId) ?? 'The Blaxel sandbox is still unavailable')
+  }
+
+  /**
+   * After a reconnect/`open` call hits a platform gone answer while the session
+   * still looked attached, confirm with the sandbox API and record `missing`
+   * so the client can consent to recreate from the current local worktree.
+   */
+  async noteGone(sessionId: string, error: unknown): Promise<boolean> {
+    await this.recovery
+    if (!sandboxIsGone(error) && !(error instanceof Error && error.message === SANDBOX_GONE)) return false
+    const live = this.sessions.get(sessionId)
+    if (live !== undefined) {
+      await live.runtime.markUnavailable(error).catch(() => false)
+      this.sessions.delete(sessionId)
+      await live.release().catch(() => undefined)
+    }
+    if (this.bindings.get(sessionId) === undefined) return false
+    // Reconnect already failed with a platform gone signal (including Blaxel
+    // 404 WORKLOAD_UNAVAILABLE after an external delete). Mark missing even if
+    // the control-plane probe was inconclusive, so status is not stuck on remote.
+    this.missingSandboxes.add(sessionId)
+    this.recoveryErrors.set(sessionId, SANDBOX_GONE)
+    return true
   }
 
   /** Replaces a confirmed-missing sandbox from the original local worktree. */
@@ -438,6 +479,12 @@ export class BlaxelSessionRuntime extends Service {
       const runtime = session.runtime
       await runtime.probe()
       const facts = runtime.phase === 'ready' ? await runtime.sandboxFacts() : { name: runtime.name }
+      const uptimeMs = Date.now() - runtime.startedAt
+      const cloud = this.bindings.get(session.sessionId)?.cloud
+      const stuck = cloud?.phase === 'preparing' || runtime.phase === 'creating' || runtime.phase === 'restoring'
+        ? preparingStuckHint(uptimeMs)
+        : undefined
+      const failure = runtime.phase === 'failed' ? (runtime.unavailableReason ?? 'The sandbox is unavailable') : undefined
       return {
         sessionId: session.sessionId,
         ...(session.title === undefined ? {} : { title: session.title }),
@@ -450,12 +497,12 @@ export class BlaxelSessionRuntime extends Service {
           workspaceRoot: runtime.workspaceRoot,
           sourceCwd: session.provenance.cwd,
           startedAt: new Date(runtime.startedAt).toISOString(),
-          uptimeMs: Date.now() - runtime.startedAt,
+          uptimeMs,
         },
         provenance: session.provenance,
         live: { processes: session.subprocess.ownedProcesses() },
-        ...(this.bindings.get(session.sessionId)?.cloud === undefined ? {} : { cloud: { phase: this.bindings.get(session.sessionId)!.cloud!.phase } }),
-        ...(runtime.phase === 'failed' ? { error: runtime.unavailableReason ?? 'The sandbox is unavailable' } : {}),
+        ...(cloud === undefined ? {} : { cloud: { phase: cloud.phase } }),
+        ...(failure === undefined && stuck === undefined ? {} : { error: failure ?? stuck }),
       }
     }))
     const liveIds = new Set(live.map(item => item.sessionId))

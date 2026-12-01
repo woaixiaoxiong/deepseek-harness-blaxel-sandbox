@@ -57,6 +57,83 @@ describe('a sandbox that disappears while a session is connected', () => {
     expect(sandboxIsGone({ code: 404, message: 'Sandbox not found' })).toBe(true)
     expect(sandboxIsGone(new Error('Blaxel sandbox is TERMINATED'))).toBe(true)
     expect(sandboxIsGone(new Error('Sandbox request failed with status 503'))).toBe(false)
+    expect(sandboxIsGone({
+      status: 404,
+      error: { code: 'WORKLOAD_UNAVAILABLE', message: 'no healthy replica', status: 404, origin: 'platform' },
+    })).toBe(true)
+    expect(sandboxIsGone({
+      status: 404,
+      error: { code: 'WORKLOAD_NOT_FOUND', message: 'workload gone', status: 404 },
+    })).toBe(true)
+    expect(sandboxIsGone(Object.assign(
+      new Error('Sandbox request failed with status 404 Not Found: {"code":"WORKLOAD_UNAVAILABLE","status":404}'),
+      { status: 404, data: { error: { code: 'WORKLOAD_UNAVAILABLE', status: 404 } } },
+    ))).toBe(true)
+  })
+
+  it('force-probes a still-ready session on reconnect and reports missing after an external delete', async () => {
+    const sessions = Object.create(BlaxelSessionRuntime.prototype) as BlaxelSessionRuntime
+    const release = vi.fn(async () => undefined)
+    const runtime = connectedRuntime()
+    sdk.get.mockRejectedValue({ error: { code: 'WORKLOAD_NOT_FOUND', message: 'gone', status: 404 }, status: 404 })
+    const binding = { sessionId: 's1', workspace: 'w', environment: 'production' }
+    const internal = sessions as unknown as {
+      recovery: Promise<void>
+      sessions: Map<string, unknown>
+      bindings: { list(): unknown[]; get(id: string): unknown }
+      settings: { status(): Promise<{ connection: { workspace: string; environment: string } }> }
+      recoveryErrors: Map<string, string>
+      missingSandboxes: Set<string>
+      recoverPersistedBindings(): Promise<void>
+    }
+    internal.recovery = Promise.resolve()
+    internal.sessions = new Map([['s1', {
+      sessionId: 's1', workspace: 'w', environment: 'production', runtime,
+      subprocess: { ownedProcesses: () => 0 }, provenance: { cwd: '/repo', repoRoot: '/repo' }, release,
+    }]])
+    internal.bindings = { list: () => [binding], get: () => binding }
+    internal.settings = { status: async () => ({ connection: { workspace: 'w', environment: 'production' } }) }
+    internal.recoveryErrors = new Map()
+    internal.missingSandboxes = new Set()
+    internal.recoverPersistedBindings = vi.fn(async () => undefined)
+
+    await expect(sessions.reconnect('s1')).resolves.toBe('missing')
+    expect(sdk.get).toHaveBeenCalledWith('dsh-gone')
+    expect(release).toHaveBeenCalledOnce()
+    expect(internal.sessions.has('s1')).toBe(false)
+    expect(internal.missingSandboxes.has('s1')).toBe(true)
+    expect(internal.recoveryErrors.get('s1')).toBe(SANDBOX_GONE)
+  })
+
+  it('notes a reconnect open failure with WORKLOAD_UNAVAILABLE as missing', async () => {
+    const sessions = Object.create(BlaxelSessionRuntime.prototype) as BlaxelSessionRuntime
+    const release = vi.fn(async () => undefined)
+    const runtime = connectedRuntime()
+    sdk.get.mockRejectedValue({ code: 404, error: 'Sandbox not found' })
+    const binding = { sessionId: 's1', workspace: 'w', environment: 'production' }
+    const internal = sessions as unknown as {
+      recovery: Promise<void>
+      sessions: Map<string, unknown>
+      bindings: { get(id: string): unknown }
+      recoveryErrors: Map<string, string>
+      missingSandboxes: Set<string>
+    }
+    internal.recovery = Promise.resolve()
+    internal.sessions = new Map([['s1', {
+      sessionId: 's1', workspace: 'w', environment: 'production', runtime, release,
+    }]])
+    internal.bindings = { get: () => binding }
+    internal.recoveryErrors = new Map()
+    internal.missingSandboxes = new Set()
+
+    const gone = Object.assign(
+      new Error('Sandbox request failed with status 404: {"code":"WORKLOAD_UNAVAILABLE","status":404}'),
+      { status: 404, data: { error: { code: 'WORKLOAD_UNAVAILABLE', status: 404 } } },
+    )
+    await expect(sessions.noteGone('s1', gone)).resolves.toBe(true)
+    expect(internal.missingSandboxes.has('s1')).toBe(true)
+    expect(internal.recoveryErrors.get('s1')).toBe(SANDBOX_GONE)
+    expect(internal.sessions.has('s1')).toBe(false)
   })
 
   it('is noticed by the throttled liveness probe and fails every later call fast', async () => {

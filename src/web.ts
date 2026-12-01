@@ -2,6 +2,7 @@ import { draftRequest } from './cloud/draft.js'
 import { returnLanding } from './web/return-landing.js'
 import { cloudHandoff } from './cloud.js'
 import { cloudHostProvider } from './cloud-host/index.js'
+import { SANDBOX_GONE } from './runtime/service.js'
 import '@deepseek-ai/dsh-client-connection'
 import type { BlaxelHttpRequest, BlaxelHttpResponse, BlaxelWebContext } from './web/context.js'
 import {
@@ -76,6 +77,33 @@ async function handleMove(req: BlaxelHttpRequest, res: BlaxelHttpResponse, ctx: 
   }
 }
 
+async function replaceMissingSandbox(
+  res: BlaxelHttpResponse,
+  ctx: BlaxelWebContext,
+  sessionId: string,
+  recreate: boolean,
+): Promise<void> {
+  // Replacing a lost sandbox discards whatever lived only inside it, so it
+  // never happens without the user's explicit consent.
+  if (!recreate) {
+    writeJson(res, 409, { ok: false, error: SANDBOX_MISSING })
+    return
+  }
+  if (!await sourceIsIdle(ctx, sessionId)) throw new Error('Wait for the current turn to finish before reconnecting this sandbox')
+  await requireReadyModel(ctx, sessionId)
+  const host = cloudHostProvider(ctx)
+  const binding = host.binding(sessionId)
+  if (binding?.cloud !== undefined) {
+    await cloudHandoff(ctx).discard(sessionId)
+    // Snapshot the current local worktree — not the lost remote files.
+    const moved = await cloudHandoff(ctx).move(sessionId, binding.sourceRoot, binding.cloud.localOrigin, binding.title)
+    writeJson(res, 200, { ok: true, outcome: 'recreated', url: moved.url })
+    return
+  }
+  await ctx.blaxelSessions.recreateMissing(sessionId)
+  writeJson(res, 200, { ok: true, outcome: 'recreated' })
+}
+
 async function handleReconnect(req: BlaxelHttpRequest, res: BlaxelHttpResponse, ctx: BlaxelWebContext): Promise<void> {
   if (!permitsAction(req, 'reconnect')) return writeJson(res, 403, { ok: false, error: 'action-not-authorized' })
   try {
@@ -86,28 +114,33 @@ async function handleReconnect(req: BlaxelHttpRequest, res: BlaxelHttpResponse, 
     if (binding?.cloud !== undefined) {
       const attached = await host.attachHost(sessionId)
       if (attached.attachment === 'missing') {
-        // Replacing a lost sandbox discards whatever lived only inside it, so it
-        // never happens without the user's explicit consent.
-        if (!recreate) return writeJson(res, 409, { ok: false, error: SANDBOX_MISSING })
-        if (!await sourceIsIdle(ctx, sessionId)) throw new Error('Wait for the current turn to finish before reconnecting this sandbox')
-        await requireReadyModel(ctx, sessionId)
-        await cloudHandoff(ctx).discard(sessionId)
-        const moved = await cloudHandoff(ctx).move(sessionId, binding.sourceRoot, binding.cloud.localOrigin, binding.title)
-        return writeJson(res, 200, { ok: true, outcome: 'recreated', url: moved.url })
+        await replaceMissingSandbox(res, ctx, sessionId, recreate)
+        return
       }
-      const opened = await cloudHandoff(ctx).open(sessionId)
-      return writeJson(res, 200, { ok: true, outcome: 'reconnected', ...opened })
+      try {
+        const opened = await cloudHandoff(ctx).open(sessionId)
+        writeJson(res, 200, { ok: true, outcome: 'reconnected', ...opened })
+        return
+      } catch (error) {
+        // External delete / TTL can surface as Blaxel 404 WORKLOAD_UNAVAILABLE on
+        // preview/process after attach still looked ready. Confirm and ask/recreate.
+        if (!await ctx.blaxelSessions.noteGone(sessionId, error)) throw error
+        await replaceMissingSandbox(res, ctx, sessionId, recreate)
+        return
+      }
     }
     const result = await ctx.blaxelSessions.reconnect(sessionId)
     if (result === 'missing') {
-      if (!recreate) return writeJson(res, 409, { ok: false, error: SANDBOX_MISSING })
-      if (!await sourceIsIdle(ctx, sessionId)) throw new Error('Wait for the current turn to finish before reconnecting this sandbox')
-      await requireReadyModel(ctx, sessionId)
-      await ctx.blaxelSessions.recreateMissing(sessionId)
-      return writeJson(res, 200, { ok: true, outcome: 'recreated' })
+      await replaceMissingSandbox(res, ctx, sessionId, recreate)
+      return
     }
     writeJson(res, 200, { ok: true, outcome: 'reconnected' })
   } catch (error) {
+    // Confirmed gone answers become consent (409), not a raw Blaxel 422 payload.
+    if (error instanceof Error && error.message === SANDBOX_GONE) {
+      writeJson(res, 409, { ok: false, error: SANDBOX_MISSING })
+      return
+    }
     writeJson(res, 422, { ok: false, error: error instanceof Error ? error.message : 'Could not reconnect the sandbox' })
   }
 }
