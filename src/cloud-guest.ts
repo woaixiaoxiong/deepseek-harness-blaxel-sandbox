@@ -15,6 +15,7 @@ import { remainingSeedEvents, validateSessionTransfer } from './cloud/session-tr
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import { requireTransferSize, exportImages, importImages, type TransferImage } from './cloud/attachments.js'
 import { relatedSessions, validateRelated } from './cloud/related-sessions.js'
+import { installAgentTimingHooks } from './shared/agent-timing.js'
 
 export const CLOUD_ROOT = '/opt/dsh-blaxel'
 export interface CloudSeed {
@@ -55,6 +56,8 @@ export default class BlaxelCloudGuest extends Service implements CloudExecutionO
     super(ctx, 'blaxelCloud')
     this.ready = this.initialize()
     void this.ready.catch(() => undefined)
+    // Cloud host owns every model/tool step after Move — split llm vs tools wall clocks here.
+    installAgentTimingHooks(ctx)
     ctx.on('agent/request', async ({ agent, signal }, next) => {
       if (this.freezing && agent.id === this.agent?.id) {
         agent.cancel({ kind: 'hook', reason: 'Moving this session back to your computer' }, { keepInbox: true })

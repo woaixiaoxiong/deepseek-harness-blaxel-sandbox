@@ -7,7 +7,7 @@ import {
   sandboxStatusFailed,
   sandboxStatusNeedsWait,
 } from '../src/runtime/sandbox-ready.js'
-import { elapsedMs, logMoveTiming } from '../src/shared/wall-clock.js'
+import { elapsedMs, logAgentTiming, logMoveTiming, parseTimingLine } from '../src/shared/wall-clock.js'
 
 describe('preparing stuck policy', () => {
   it('treats deploying and preparing as wait states', () => {
@@ -51,11 +51,15 @@ describe('move timing logs', () => {
     try {
       logMoveTiming('snapshot', 612, { files: 6 })
       logMoveTiming('npm_plugin', 0, { skipped: true, mode: 'reused' })
+      logAgentTiming('llm', 10, { model: 'deepseek-v4-flash' })
     } finally {
       process.stderr.write = original
     }
-    expect(lines.join('')).toMatch(/dsh-blaxel move timing: snapshot=612ms/)
-    expect(lines.join('')).toMatch(/dsh-blaxel move timing: npm_plugin=0ms.*"skipped":true/)
-    expect(lines.join('')).not.toMatch(/token|Bearer|BL_API/i)
+    const text = lines.join('')
+    expect(text).toMatch(/dsh-blaxel move timing: snapshot=612ms/)
+    expect(text).toMatch(/dsh-blaxel move timing: npm_plugin=0ms.*"skipped":true/)
+    expect(text).toMatch(/dsh-blaxel agent timing: llm=10ms/)
+    expect(parseTimingLine(lines[0]!.trim())?.segment).toBe('snapshot')
+    expect(text).not.toMatch(/token|Bearer|BL_API/i)
   })
 })
