@@ -103,6 +103,8 @@ The following host environment variables provide initial defaults when no saved 
 
 Move readiness logs `dsh-blaxel move timing:` lines on stderr. Cloud host install splits into `npm_ci` (locked runtime) and `npm_plugin` (plugin tarball). Same-sandbox retries with matching lockfile/plugin stamps log `reused:true` and skip work; a failed plugin step can retry as `plugin_only` without redoing `npm ci`. Cross-sandbox warm caches still need a custom image or volume (Host gap on stock `blaxel/ts-app`).
 
+Agent turns (local profile and cloud host after Move) also emit `dsh-blaxel agent timing:` lines: per-call `llm` / `tools`, and per-turn `turn_llm` / `turn_tools` / `turn_total`. Details carry provider/model/tool name and session/turn ids only — never prompts, tool arguments, or credentials. Offline summarize/templates: `node scripts/measure-timing-template.mjs summarize <stderr.log>` (no Blaxel required).
+
 ## Start a sandbox session
 
 Open a Git-backed workspace in DSH and create or select a session.

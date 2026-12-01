@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Measurement (llm vs tools)
+
+- Session / cloud-host paths install reusable Cordis hooks that scrape **`dsh-blaxel agent timing:`** lines for `llm` / `tools` (plus turn rollups `turn_llm` / `turn_tools` / `turn_total`), alongside existing Move `dsh-blaxel move timing:` segments. No Blaxel SDK in the hook path.
+- Offline helper: `node scripts/measure-timing-template.mjs templates|summarize` for flash / TTL-gone / large-sample templates without calling Blaxel.
+
 ### M5 session migrate / M6 async persist
 
 - Session / transcript root migration uses path-style-aware relocation so Windows Move-back keeps local drive roots and fail-closed escape checks see `..\`.

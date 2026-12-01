@@ -23,6 +23,7 @@ import type { CloudExecutionOwner } from './cloud-gateway.js'
 import { requireTransferSize, exportImages, importImages } from './cloud/attachments.js'
 import { relatedSessions, relocateSession, validateRelated } from './cloud/related-sessions.js'
 import { CLOUD_PREPARING_TIMEOUT_MS, preparingStuckMessage } from './runtime/sandbox-ready.js'
+import { installAgentTimingHooks } from './shared/agent-timing.js'
 import { elapsedMs, logMoveTiming } from './shared/wall-clock.js'
 
 export function cloudHandoff(ctx: BlaxelWebContext): BlaxelCloudHandoff {
@@ -44,6 +45,8 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
 
   constructor(ctx: Context) {
     super(ctx, 'blaxelCloud')
+    // Local profile path (pre-Move / non-handoff turns): same llm vs tools scrape lines.
+    installAgentTimingHooks(ctx)
     ctx.on('agent/request', async ({ agent, signal }, next) => {
       if (this.moving.has(agent.id)) {
         agent.cancel({ kind: 'hook', reason: 'Moving this session to Blaxel' }, { keepInbox: true })
