@@ -12,6 +12,8 @@ import { LaunchTracker, type LaunchProgress } from '../web/launch-progress.js'
 import { divergenceReader, type DivergenceResult, type DivergenceSummary } from '../web/divergence.js'
 import { applySandboxPatch } from '../web/local-sync.js'
 import { SandboxBindingStore, type PersistedSandboxBinding, type CloudBinding } from './binding-store.js'
+import { timeMoveSegment } from '../shared/wall-clock.js'
+import { preparingStuckHint } from '../runtime/sandbox-ready.js'
 import {
   createGitWorkspaceSnapshot,
   inspectGitWorkspace,
@@ -201,7 +203,8 @@ export class BlaxelSessionRuntime extends Service {
       const defaults = await this.settings.defaults()
       const connection = (await this.settings.status()).connection
       if (!connection.authenticated || connection.workspace === undefined) throw new Error('Connect a Blaxel workspace first')
-      snapshot = await createGitWorkspaceSnapshot(await inspectGitWorkspace(inputCwd), this.launch.report)
+      snapshot = await timeMoveSegment('snapshot', async () =>
+        await createGitWorkspaceSnapshot(await inspectGitWorkspace(inputCwd), this.launch.report))
       this.launch.step(kind === 'move' ? 'session' : 'starting')
       const remote = this.ctx.isolate('blaxel').isolate('fs').isolate('subprocess')
       fibers.push(await remote.plugin(BlaxelRuntime, {
@@ -438,6 +441,12 @@ export class BlaxelSessionRuntime extends Service {
       const runtime = session.runtime
       await runtime.probe()
       const facts = runtime.phase === 'ready' ? await runtime.sandboxFacts() : { name: runtime.name }
+      const uptimeMs = Date.now() - runtime.startedAt
+      const cloud = this.bindings.get(session.sessionId)?.cloud
+      const stuck = cloud?.phase === 'preparing' || runtime.phase === 'creating' || runtime.phase === 'restoring'
+        ? preparingStuckHint(uptimeMs)
+        : undefined
+      const failure = runtime.phase === 'failed' ? (runtime.unavailableReason ?? 'The sandbox is unavailable') : undefined
       return {
         sessionId: session.sessionId,
         ...(session.title === undefined ? {} : { title: session.title }),
@@ -450,12 +459,12 @@ export class BlaxelSessionRuntime extends Service {
           workspaceRoot: runtime.workspaceRoot,
           sourceCwd: session.provenance.cwd,
           startedAt: new Date(runtime.startedAt).toISOString(),
-          uptimeMs: Date.now() - runtime.startedAt,
+          uptimeMs,
         },
         provenance: session.provenance,
         live: { processes: session.subprocess.ownedProcesses() },
-        ...(this.bindings.get(session.sessionId)?.cloud === undefined ? {} : { cloud: { phase: this.bindings.get(session.sessionId)!.cloud!.phase } }),
-        ...(runtime.phase === 'failed' ? { error: runtime.unavailableReason ?? 'The sandbox is unavailable' } : {}),
+        ...(cloud === undefined ? {} : { cloud: { phase: cloud.phase } }),
+        ...(failure === undefined && stuck === undefined ? {} : { error: failure ?? stuck }),
       }
     }))
     const liveIds = new Set(live.map(item => item.sessionId))

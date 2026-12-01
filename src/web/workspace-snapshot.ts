@@ -130,6 +130,20 @@ async function safeEntry(root: string, path: string): Promise<{ include: boolean
 }
 
 /**
+ * GNU tar treats `C:` in an archive path as a remote host (`Cannot connect to C:`).
+ * Callers must not have to set `TAR_OPTIONS=--force-local`; the archiver owns it.
+ */
+export function archiveNeedsForceLocal(archivePath: string, platform = process.platform): boolean {
+  return platform === 'win32' || /^[A-Za-z]:/.test(archivePath) || archivePath.includes(':')
+}
+
+/** Args for creating a local snapshot archive; `--force-local` comes first when needed. */
+export function tarCreateArgs(root: string, archivePath: string, platform = process.platform): string[] {
+  const forceLocal = archiveNeedsForceLocal(archivePath, platform) ? ['--force-local'] : []
+  return [...forceLocal, '-C', root, '-czvf', archivePath, '--null', '--no-recursion', '-T', '-']
+}
+
+/**
  * `-v` names every archived entry on stderr, which is also where an archiver
  * error lands. Counting those lines is what lets the local window show files
  * going into the snapshot instead of an unexplained wait; the tail is still
@@ -138,9 +152,10 @@ async function safeEntry(root: string, path: string): Promise<{ include: boolean
 async function createTar(root: string, archivePath: string, paths: string[], report?: ProgressReport): Promise<void> {
   const input = Buffer.from(paths.length === 0 ? '' : `${paths.map(path => `./${path}`).join('\0')}\0`)
   await new Promise<void>((resolvePromise, reject) => {
-    const child = spawn('tar', ['-C', root, '-czvf', archivePath, '--null', '--no-recursion', '-T', '-'], {
+    const child = spawn('tar', tarCreateArgs(root, archivePath), {
       // macOS bsdtar otherwise serializes extended attributes as AppleDouble
       // `._*` files, which become ordinary source files after Linux extraction.
+      // Do not rely on caller-set TAR_OPTIONS; force-local is on argv when needed.
       env: { ...process.env, COPYFILE_DISABLE: '1' },
       stdio: ['pipe', 'ignore', 'pipe'],
     })

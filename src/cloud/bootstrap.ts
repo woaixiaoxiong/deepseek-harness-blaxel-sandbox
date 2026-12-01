@@ -9,6 +9,8 @@ import { stringify } from 'yaml'
 import type { SandboxInstance } from '@blaxel/core'
 import type { CloudSeed } from '../cloud-guest.js'
 import { CLOUD_ROOT } from '../cloud-guest.js'
+import { archiveNeedsForceLocal } from '../web/workspace-snapshot.js'
+import { timeMoveSegment } from '../shared/wall-clock.js'
 import { MAX_TRANSFER_BYTES, requireTransferSize } from './attachments.js'
 
 const execFileAsync = promisify(execFile)
@@ -24,7 +26,8 @@ async function packageArchive(): Promise<Buffer> {
     for (const name of ['package.json', 'dist', 'patches', 'cordis.patch.yml', 'cloud.patch.yml']) {
       await cp(join(packageRoot, name), join(temp, 'package', name), { recursive: true })
     }
-    await execFileAsync('tar', ['-czf', archive, '-C', temp, 'package'], { maxBuffer: 1024 * 1024 })
+    const forceLocal = archiveNeedsForceLocal(archive) ? ['--force-local'] : []
+    await execFileAsync('tar', [...forceLocal, '-czf', archive, '-C', temp, 'package'], { maxBuffer: 1024 * 1024 })
     const bytes = await readFile(archive)
     if (bytes.length > 32 * 1024 * 1024) throw new Error('The cloud runtime package exceeds 32 MiB')
     return bytes
@@ -55,12 +58,12 @@ export async function bootCloudHost(sandbox: SandboxInstance, seed: Omit<CloudSe
     .replaceAll('__DSH_PREVIEW_HOST__', new URL(origin).host)
     .replaceAll('__DSH_PLUGIN_ROOT__', `${CLOUD_ROOT}/runtime/node_modules/@blaxel/dsh-sandbox`))
   const npmFlags = `--ignore-scripts --userconfig=${CLOUD_ROOT}/npmrc --globalconfig=/dev/null --no-audit --no-fund --omit=dev`
-  const install = await sandbox.process.exec({
+  const install = await timeMoveSegment('npm_ci', async () => await sandbox.process.exec({
     name: `dsh-host-install-${attempt}`,
     command: `cd ${CLOUD_ROOT}/runtime && npm ci ${npmFlags} && npm install ${npmFlags} ${CLOUD_ROOT}/plugin.tgz && test "$(node -p "require('${CLOUD_ROOT}/runtime/node_modules/@deepseek-ai/dsh/package.json').version")" = ${DSH_VERSION} && ln -sfn ${CLOUD_ROOT}/runtime/node_modules ${CLOUD_ROOT}/home/profiles/web/node_modules`,
     workingDir: CLOUD_ROOT,
     waitForCompletion: true, timeout: 300,
-  })
+  }), { sandbox: seed.sandboxName })
   if (install.exitCode !== 0) throw new Error('The pinned DeepSeek Harness cloud runtime could not be installed; your local conversation is intact')
   await sandbox.process.exec({
     name: 'dsh-cloud-host',
@@ -69,11 +72,11 @@ export async function bootCloudHost(sandbox: SandboxInstance, seed: Omit<CloudSe
     env: { ...env, DSH_HOME: `${CLOUD_ROOT}/home`, DSH_BLAXEL_PREVIEW_ORIGIN: origin, DSH_BLAXEL_BROWSER_TOKEN: browserToken.value, DSH_BLAXEL_BROWSER_EXPIRES: String(browserExpires), DSH_BLAXEL_SANDBOX_NAME: seed.sandboxName, DSH_BLAXEL_WORKSPACE_NAME: seed.workspace },
     timeout: 0, keepAlive: true, restartOnFailure: true, maxRestarts: 3,
   })
-  const ready = await sandbox.process.exec({
+  const ready = await timeMoveSegment('dsh_web_listen', async () => await sandbox.process.exec({
     name: `dsh-host-ready-${attempt}`,
     command: `node -e 'const net=require("node:net");const end=Date.now()+60000;function probe(){const s=net.connect(5173,"127.0.0.1",()=>{s.destroy();process.exit(0)});s.on("error",()=>{s.destroy();if(Date.now()>end)process.exit(1);setTimeout(probe,500)})}probe()'`,
     waitForCompletion: true, timeout: 70,
-  })
+  }), { sandbox: seed.sandboxName })
   if (ready.exitCode !== 0) throw new Error('The cloud host did not start. Retry cloud setup; your conversation and sandbox files were retained')
 }
 
@@ -112,12 +115,14 @@ export async function cloudRequest(sandbox: SandboxInstance, controlToken: strin
 
 /** Listening is earlier than plugin readiness; only the read-only health probe is retried. */
 export async function waitForCloudHost(sandbox: SandboxInstance, controlToken: string): Promise<void> {
-  const deadline = Date.now() + 60_000
-  while (true) {
-    try { await cloudRequest(sandbox, controlToken, 'health'); return } catch (error) {
-      const process = await sandbox.process.get('dsh-cloud-host')
-      if (process.status !== 'running' || Date.now() >= deadline) throw error
-      await new Promise(resolve => setTimeout(resolve, 1000))
+  await timeMoveSegment('dsh_web_health', async () => {
+    const deadline = Date.now() + 60_000
+    while (true) {
+      try { await cloudRequest(sandbox, controlToken, 'health'); return } catch (error) {
+        const process = await sandbox.process.get('dsh-cloud-host')
+        if (process.status !== 'running' || Date.now() >= deadline) throw error
+        await new Promise(resolve => setTimeout(resolve, 1000))
+      }
     }
-  }
+  }, { sandbox: sandbox.metadata.name ?? 'unknown' })
 }

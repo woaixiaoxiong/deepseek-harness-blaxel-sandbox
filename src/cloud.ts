@@ -18,6 +18,8 @@ import { applySandboxPatch } from './web/local-sync.js'
 import type { CloudExecutionOwner } from './cloud-gateway.js'
 import { requireTransferSize, exportImages, importImages, type TransferImage } from './cloud/attachments.js'
 import { relatedSessions, relocateSession, validateRelated } from './cloud/related-sessions.js'
+import { CLOUD_PREPARING_TIMEOUT_MS, preparingStuckMessage } from './runtime/sandbox-ready.js'
+import { elapsedMs, logMoveTiming } from './shared/wall-clock.js'
 
 export function cloudHandoff(ctx: BlaxelWebContext): BlaxelCloudHandoff {
   return ctx.blaxelCloud as BlaxelCloudHandoff
@@ -94,6 +96,8 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
     const host = this.host()
     let prepared: PreparedCloudHost | undefined
     let bound = false
+    let clearedStuckHost = false
+    const moveStartedAt = Date.now()
     try {
       const model = await cloudModel(this.ctx, sessionId)
       const agent = await this.agent(sessionId)
@@ -121,23 +125,50 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
       prepared = undefined
       bound = true
       host.reportProgress('host')
-      await host.bootAgent(remote, {
-        session: { ...session, meta: { ...session.meta, cwd: remote.cwd } },
-        localOrigin, sandboxName: remote.name, workspace: remote.workspace, images, related: remoteRelated,
-        draft,
-        ...(continueTask ? { continuation: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue the task that was in progress before this session moved to Blaxel. The conversation and current project files have moved with you. Complete the remaining work and verify the result.' }] }) } : {}),
-      }, model.settings, { ...model.env, DSH_BLAXEL_CONTROL_TOKEN: cloud.controlToken })
-      await host.waitReady(remote)
-      await host.startAgent(remote)
+      const preparingStartedAt = Date.now()
+      let preparingTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          (async () => {
+            await host.bootAgent(remote, {
+              session: { ...session, meta: { ...session.meta, cwd: remote.cwd } },
+              localOrigin, sandboxName: remote.name, workspace: remote.workspace, images, related: remoteRelated,
+              draft,
+              ...(continueTask ? { continuation: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue the task that was in progress before this session moved to Blaxel. The conversation and current project files have moved with you. Complete the remaining work and verify the result.' }] }) } : {}),
+            }, model.settings, { ...model.env, DSH_BLAXEL_CONTROL_TOKEN: cloud.controlToken })
+            await host.waitReady(remote)
+            await host.startAgent(remote)
+          })(),
+          new Promise<never>((_, reject) => {
+            preparingTimer = setTimeout(() => reject(new Error(preparingStuckMessage('boot', CLOUD_PREPARING_TIMEOUT_MS))), CLOUD_PREPARING_TIMEOUT_MS)
+          }),
+        ])
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Cloud host preparing failed'
+        if (message.includes('stayed preparing') || elapsedMs(preparingStartedAt) >= CLOUD_PREPARING_TIMEOUT_MS) {
+          process.stderr.write(`dsh-blaxel: preparing stuck for session ${sessionId}; deleting host to free the slot\n`)
+          await host.deleteHost(sessionId).catch(() => undefined)
+          this.release(sessionId)
+          clearedStuckHost = true
+          bound = false
+          throw new Error(preparingStuckMessage('boot', Math.max(CLOUD_PREPARING_TIMEOUT_MS, elapsedMs(preparingStartedAt))))
+        }
+        throw error
+      } finally {
+        if (preparingTimer !== undefined) clearTimeout(preparingTimer)
+      }
       host.updateBinding(sessionId, { ...cloud, phase: 'remote' })
       const result = await host.openPreview(remote)
+      logMoveTiming('mode_cloud', elapsedMs(moveStartedAt), { sessionId, sandbox: remote.name })
       host.reportProgress('ready')
+      logMoveTiming('move_total', elapsedMs(moveStartedAt), { sessionId, sandbox: remote.name })
       return { sessionId, url: result.url }
     } catch (error) {
       if (prepared !== undefined) await host.discardPrepared(prepared)
       if (!bound) this.release(sessionId)
-      else host.reportProgress('host', error instanceof Error ? error.message : 'Cloud setup failed')
-      throw new Error(`${error instanceof Error ? error.message : 'Cloud handoff failed'}${bound ? '. The sandbox and local conversation were retained. Reconnect before continuing.' : ''}`)
+      else if (!clearedStuckHost) host.reportProgress('host', error instanceof Error ? error.message : 'Cloud setup failed')
+      const retained = bound && !clearedStuckHost ? '. The sandbox and local conversation were retained. Reconnect before continuing.' : ''
+      throw new Error(`${error instanceof Error ? error.message : 'Cloud handoff failed'}${retained}`)
     } finally { this.moving.delete(sessionId) }
   }
 

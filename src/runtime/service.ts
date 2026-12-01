@@ -5,9 +5,18 @@ import z from '@deepseek-ai/schemastery'
 import { SandboxInstance } from '@blaxel/core'
 import '../shared/integration-user-agent.js'
 import type { SandboxCreateConfiguration } from '@blaxel/core'
+import { timeMoveSegment } from '../shared/wall-clock.js'
 import { BASELINE_PENDING, createBaseline, restoreBaseline, type BlaxelBaseline } from './baseline.js'
 import { readSandboxEnvironment } from './environment.js'
 import { mapWorkspacePath, resolveRuntimePaths, type RuntimePaths } from './paths.js'
+import {
+  preparingStuckMessage,
+  SANDBOX_CREATE_TIMEOUT_SECONDS,
+  SANDBOX_DEPLOY_WAIT_MS,
+  sandboxStatusDeployed,
+  sandboxStatusFailed,
+  sandboxStatusNeedsWait,
+} from './sandbox-ready.js'
 import { prepareRuntimeTools, protectRuntimeRoot, restoreWorkspace } from './workspace.js'
 
 export type { SandboxCreateConfiguration, SandboxInstance } from '@blaxel/core'
@@ -284,20 +293,26 @@ export class BlaxelRuntime extends Service {
       startedAt: _startedAt,
       ...options
     } = this.config
-    const sandbox = await SandboxInstance.create({ ...options, name: this.name })
+    const sandbox = await SandboxInstance.create(
+      { ...options, name: this.name },
+      { timeout: SANDBOX_CREATE_TIMEOUT_SECONDS, safe: true },
+    )
     try {
+      await this.waitUntilDeployed(sandbox)
       this.lifecycle = 'restoring'
-      await sandbox.fs.mkdir(this.workspaceRoot)
-      await sandbox.fs.mkdir(this.cwd)
-      await sandbox.fs.mkdir(this.runtimeRoot)
-      const archive = this.config.archivePath
-      if (archive !== undefined) await restoreWorkspace(sandbox, this.paths, archive)
-      await protectRuntimeRoot(sandbox, this.paths)
-      await prepareRuntimeTools(sandbox, this.paths)
-      // The baseline is the recovery contract. Tools must not edit the workspace
-      // until its original tree has been committed successfully.
-      this.baseline = await createBaseline(sandbox, this.paths)
-      if (!this.baseline.ready) throw new Error(this.baseline.reason)
+      await timeMoveSegment('sandbox_ready', async () => {
+        await sandbox.fs.mkdir(this.workspaceRoot)
+        await sandbox.fs.mkdir(this.cwd)
+        await sandbox.fs.mkdir(this.runtimeRoot)
+        const archive = this.config.archivePath
+        if (archive !== undefined) await restoreWorkspace(sandbox, this.paths, archive)
+        await protectRuntimeRoot(sandbox, this.paths)
+        await prepareRuntimeTools(sandbox, this.paths)
+        // The baseline is the recovery contract. Tools must not edit the workspace
+        // until its original tree has been committed successfully.
+        this.baseline = await createBaseline(sandbox, this.paths)
+        if (!this.baseline.ready) throw new Error(this.baseline.reason)
+      }, { sandbox: this.name })
       this.lifecycle = 'ready'
       this.reportLifecycle('created')
       return sandbox
@@ -306,6 +321,29 @@ export class BlaxelRuntime extends Service {
       await sandbox.delete().catch(() => undefined)
       throw error
     }
+  }
+
+  /** Create can return while Blaxel still reports deploying/preparing; wait or delete. */
+  private async waitUntilDeployed(sandbox: SandboxInstance): Promise<void> {
+    if (sandboxStatusDeployed(sandbox.status) || !sandboxStatusNeedsWait(sandbox.status)) {
+      if (sandboxStatusFailed(sandbox.status)) {
+        throw new Error(`The sandbox failed while preparing (${String(sandbox.status)}). Retry Move; the same session id will get a new host.`)
+      }
+      return
+    }
+    const startedAt = Date.now()
+    process.stderr.write(`dsh-blaxel: sandbox ${this.name} status=${String(sandbox.status)} waiting for DEPLOYED\n`)
+    while (Date.now() - startedAt < SANDBOX_DEPLOY_WAIT_MS) {
+      await new Promise(resolve => setTimeout(resolve, 2_000))
+      const current = await SandboxInstance.get(this.name)
+      if (sandboxStatusDeployed(current.status)) return
+      if (sandboxStatusFailed(current.status)) {
+        throw new Error(`The sandbox failed while preparing (${String(current.status)}). Retry Move; the same session id will get a new host.`)
+      }
+      if (!sandboxStatusNeedsWait(current.status)) return
+    }
+    await sandbox.delete().catch(() => undefined)
+    throw new Error(preparingStuckMessage('create', SANDBOX_DEPLOY_WAIT_MS))
   }
 }
 
