@@ -184,6 +184,13 @@ export interface CloudHostProvider {
   /** Record the binding phase. The binding stays until the local receipt is durable. */
   updateBinding(sessionId: string, cloud: CloudBinding): void
 
+  /**
+   * Remap local source paths for an existing session↔host binding when the
+   * worktree lives at a new absolute root (another client / moved checkout).
+   * Session id and remote host identity stay the same. Escapes fail closed.
+   */
+  migrateBinding(sessionId: string, nextSourceRoot: string): PersistedSandboxBinding
+
   /** Local launch progress for the originating window. */
   reportProgress(step: 'host' | 'ready', error?: string): void
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### M5 session migrate / M6 async persist
+
+- Session / transcript root migration uses path-style-aware relocation so Windows Move-back keeps local drive roots and fail-closed escape checks see `..\`.
+- `CloudHostProvider.migrateBinding` remaps local `sourceRoot` / provenance when the same session↔host binding is resumed from another checkout path.
+- Return receipts write to vendor-neutral `cloud-returns`, dual-read legacy `blaxel-returns`, clear after successful host teardown, and share the private JSON record store with drafts.
+
 ### Cost and conflict UX (Blaxel test host)
 
 - Default cloud sandbox TTL fallback is **1h** (was 24h); Settings still offers longer lifetimes. Shorter TTL frees concurrent slots sooner.

@@ -232,6 +232,10 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
       if (!queued) agent.followup(message)
       await this.ctx.sessions.flush(agent.session)
     }
+    // Host teardown succeeded; drop the durable receipt so a later return
+    // does not re-enter cleanup. Clear is last so a failed deleteHost still
+    // leaves the receipt for an idempotent retry.
+    await this.receipts().clear(sessionId)
     return receipt.result
   }
 

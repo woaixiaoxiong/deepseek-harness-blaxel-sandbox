@@ -11,6 +11,7 @@ import { BlaxelSubprocessRuntime } from '../subprocess/service.js'
 import { LaunchTracker, type LaunchProgress } from '../web/launch-progress.js'
 import { divergenceReader, type DivergenceResult, type DivergenceSummary } from '../web/divergence.js'
 import { applySandboxPatch } from '../web/local-sync.js'
+import { migratePersistedBindingRoots } from '../cloud/binding-migrate.js'
 import { SandboxBindingStore, type PersistedSandboxBinding, type CloudBinding } from './binding-store.js'
 import { timeMoveSegment } from '../shared/wall-clock.js'
 import { preparingStuckHint } from '../runtime/sandbox-ready.js'
@@ -455,6 +456,18 @@ export class BlaxelSessionRuntime extends Service {
     const binding = this.bindings.get(sessionId)
     if (binding === undefined) throw new Error('The cloud session binding is missing')
     this.bindings.save({ ...binding, cloud })
+  }
+
+  /** Remap local source roots; remote host identity and session id stay put. */
+  migrateBinding(sessionId: string, nextSourceRoot: string): PersistedSandboxBinding {
+    const binding = this.bindings.get(sessionId)
+    if (binding === undefined) throw new Error('The cloud session binding is missing')
+    const migrated = migratePersistedBindingRoots(binding, nextSourceRoot)
+    if (migrated === binding) return binding
+    this.bindings.save(migrated)
+    const live = this.sessions.get(sessionId)
+    if (live !== undefined) live.provenance = migrated.provenance
+    return migrated
   }
 
   /** Applies remote edits locally, then removes the remote binding and sandbox. */
