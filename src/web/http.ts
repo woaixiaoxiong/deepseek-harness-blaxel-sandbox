@@ -158,8 +158,16 @@ export async function readModelCredentialRequest(req: BlaxelHttpRequest): Promis
   return { sessionId: sessionIdOf(body), credential: credential.trim() }
 }
 
-export async function readCloudReturnRequest(req: BlaxelHttpRequest): Promise<{ sessionId: string; reviewHash?: string }> {
-  const body = await readJsonBody(req)
+export async function readCloudReturnRequest(req: BlaxelHttpRequest): Promise<{
+  sessionId: string
+  reviewHash?: string
+  resolutions?: unknown
+}> {
+  const body = await readJsonBody(req, 2 * 1024 * 1024)
   if (body.reviewHash !== undefined && (typeof body.reviewHash !== 'string' || !/^[a-f0-9]{64}$/.test(body.reviewHash))) throw new Error('The change review is invalid')
-  return { sessionId: sessionIdOf(body), ...(typeof body.reviewHash === 'string' ? { reviewHash: body.reviewHash } : {}) }
+  return {
+    sessionId: sessionIdOf(body),
+    ...(typeof body.reviewHash === 'string' ? { reviewHash: body.reviewHash } : {}),
+    ...(body.resolutions === undefined ? {} : { resolutions: body.resolutions }),
+  }
 }

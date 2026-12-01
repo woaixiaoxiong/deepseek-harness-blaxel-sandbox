@@ -13,10 +13,13 @@ const DEFAULT_IMAGE = 'blaxel/ts-app:latest'
 const DEFAULT_MEMORY = 4096
 const WORKSPACE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const MEMORY_CHOICES = [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072]
+/** Cloud sessions fall back to 1h when unset — shorter than the old 24h to reduce active-slot occupancy. */
+export const DEFAULT_CLOUD_TTL = '1h'
+
 const TTL_CHOICES = [
   { value: '', label: 'Platform default' },
   { value: '30m', label: '30 minutes' },
-  { value: '1h', label: '1 hour' },
+  { value: '1h', label: '1 hour (recommended)' },
   { value: '4h', label: '4 hours' },
   { value: '8h', label: '8 hours' },
   { value: '24h', label: '24 hours' },
@@ -30,6 +33,12 @@ export interface SandboxDefaults {
   memory: number
   region?: string
   ttl?: string
+  /**
+   * When true, the cloud `dsh-cloud-host` process uses Blaxel `keepAlive` and blocks standby.
+   * When false, idle sandboxes can enter standby (storage-only) per Blaxel billing docs.
+   * Default true preserves prior behavior; turn off in Settings to cut active GB·seconds.
+   */
+  keepAlive?: boolean
 }
 
 export type AuthSource = 'api-key-environment' | 'client-credentials-environment' | 'blaxel-host' | 'cli' | 'none'
@@ -158,16 +167,37 @@ export function validateSandboxDefaults(value: unknown): SandboxDefaults {
   const region = optionalText(input.region, 'region', 64)
   const ttl = optionalText(input.ttl, 'idle deletion time', 32)
   if (ttl !== undefined && !/^\d+(?:m|h|d|w)$/.test(ttl)) throw new Error('Idle deletion time must look like 30m, 24h, 7d, or 1w')
-  return { image, memory: input.memory, ...(region === undefined ? {} : { region }), ...(ttl === undefined ? {} : { ttl }) }
+  let keepAlive: boolean | undefined
+  if (input.keepAlive !== undefined) {
+    if (typeof input.keepAlive !== 'boolean') throw new Error('keepAlive must be true or false')
+    keepAlive = input.keepAlive
+  }
+  return {
+    image,
+    memory: input.memory,
+    ...(region === undefined ? {} : { region }),
+    ...(ttl === undefined ? {} : { ttl }),
+    ...(keepAlive === undefined ? {} : { keepAlive }),
+  }
+}
+
+function environmentKeepAlive(): boolean | undefined {
+  const raw = process.env.DSH_BLAXEL_KEEP_ALIVE?.trim().toLowerCase()
+  if (raw === undefined || raw === '') return undefined
+  if (['1', 'true', 'yes', 'on'].includes(raw)) return true
+  if (['0', 'false', 'no', 'off'].includes(raw)) return false
+  throw new Error('DSH_BLAXEL_KEEP_ALIVE must be true or false')
 }
 
 function environmentDefaults(): SandboxDefaults {
   const memory = Number(process.env.DSH_BLAXEL_MEMORY ?? DEFAULT_MEMORY)
+  const keepAlive = environmentKeepAlive()
   return validateSandboxDefaults({
     image: process.env.DSH_BLAXEL_IMAGE ?? DEFAULT_IMAGE,
     memory: Number.isInteger(memory) ? memory : DEFAULT_MEMORY,
     region: process.env.DSH_BLAXEL_REGION,
-    ttl: process.env.DSH_BLAXEL_TTL,
+    ttl: process.env.DSH_BLAXEL_TTL ?? DEFAULT_CLOUD_TTL,
+    ...(keepAlive === undefined ? {} : { keepAlive }),
   })
 }
 

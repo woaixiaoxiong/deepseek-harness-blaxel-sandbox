@@ -121,6 +121,9 @@ export interface CloudHostProvider {
   /** Boot the full remote DSH for this same session id. */
   bootAgent(host: CloudSessionHandle, seed: CloudAgentSeed, settings: Record<string, unknown>, env: Record<string, string>): Promise<void>
 
+  /** UTF-8 workspace file for conflict GUI / keep-remote; undefined when missing. */
+  readWorkspaceText(host: CloudSessionHandle, relativePath: string): Promise<string | undefined>
+
   /** Whether the remote DSH process is running. A missing process is not a host failure. */
   agentRunning(host: CloudSessionHandle): Promise<boolean>
 

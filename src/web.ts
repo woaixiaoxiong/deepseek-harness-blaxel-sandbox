@@ -171,14 +171,26 @@ async function handleDivergence(req: BlaxelHttpRequest, res: BlaxelHttpResponse,
 async function handleSyncLocal(req: BlaxelHttpRequest, res: BlaxelHttpResponse, ctx: BlaxelWebContext): Promise<void> {
   if (!permitsAction(req, 'sync-local')) return writeJson(res, 403, { ok: false, error: 'action-not-authorized' })
   try {
-    const { sessionId, reviewHash } = await readCloudReturnRequest(req)
+    const { sessionId, reviewHash, resolutions } = await readCloudReturnRequest(req)
+    const { validateConflictResolutions } = await import('./web/conflict.js')
+    const parsedResolutions = resolutions === undefined ? undefined : validateConflictResolutions(resolutions)
     if (reviewHash !== undefined || cloudHostProvider(ctx).binding(sessionId)?.cloud !== undefined) {
       if (reviewHash === undefined) throw new Error('Review the changes before moving this cloud session back')
-      return writeJson(res, 200, { ok: true, ...await cloudHandoff(ctx).returnLocal(sessionId, reviewHash) })
+      return writeJson(res, 200, { ok: true, ...await cloudHandoff(ctx).returnLocal(sessionId, reviewHash, parsedResolutions) })
     }
     if (!await sourceIsIdle(ctx, sessionId)) throw new Error('Wait for the current turn to finish before moving changes locally')
-    writeJson(res, 200, { ok: true, ...await ctx.blaxelSessions.moveChangesLocal(sessionId) })
+    writeJson(res, 200, { ok: true, ...await ctx.blaxelSessions.moveChangesLocal(sessionId, parsedResolutions) })
   } catch (error) {
+    const conflict = error !== null && typeof error === 'object' && 'conflict' in error
+      ? (error as { conflict: unknown }).conflict
+      : undefined
+    if (conflict !== undefined) {
+      return writeJson(res, 409, { ok: false, error: 'conflict', conflict })
+    }
+    const { isSandboxConflictError } = await import('./web/conflict.js')
+    if (isSandboxConflictError(error)) {
+      return writeJson(res, 409, { ok: false, error: 'conflict', conflict: error.toJSON() })
+    }
     writeJson(res, 422, { ok: false, error: error instanceof Error ? error.message : 'Could not move sandbox changes locally' })
   }
 }

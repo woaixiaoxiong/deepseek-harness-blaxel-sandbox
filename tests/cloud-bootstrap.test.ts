@@ -43,10 +43,58 @@ describe('cloud host bootstrap', () => {
     for (const path of [`${CLOUD_ROOT}/runtime/package.json`, `${CLOUD_ROOT}/runtime/package-lock.json`]) {
       expect(steps.findIndex(step => step.kind === 'write' && step.path === path)).toBeLessThan(installIndex)
     }
-    expect(install.command.startsWith(`cd ${CLOUD_ROOT}/runtime && npm ci `)).toBe(true)
+    expect(install.command).toContain(`cd ${CLOUD_ROOT}/runtime`)
+    expect(install.command).toContain('printf reused')
+    expect(install.command).toContain('npm ci ')
     expect(install.command.indexOf('npm ci ')).toBeLessThan(install.command.indexOf(`npm install `))
     expect(install.command).toContain(`${CLOUD_ROOT}/plugin.tgz`)
     expect(install.command).not.toContain('@deepseek-ai/dsh@')
+  })
+
+  it('honors keepAlive=false so Blaxel can enter standby', async () => {
+    const steps: Array<{ kind: string; name?: string; keepAlive?: boolean }> = []
+    const preview = { spec: { url: 'https://dsh-session.preview.example' }, tokens: { create: async () => ({ value: 'browser-token' }) } }
+    const sandbox = {
+      previews: { createIfNotExists: async () => preview },
+      fs: {
+        write: async () => undefined,
+        writeBinary: async () => undefined,
+      },
+      process: {
+        exec: async (input: { name: string; keepAlive?: boolean }) => {
+          steps.push({ kind: 'exec', name: input.name, keepAlive: input.keepAlive })
+          return { exitCode: input.name.startsWith('dsh-host-directories-') ? 1 : 0, stdout: 'installed' }
+        },
+      },
+    }
+    const seed = { sandboxName: 'sbx', workspace: 'ws', session: { meta: { cwd: '/workspace' } } }
+    await bootCloudHost(sandbox as never, seed as never, {}, {}, { archive: async () => Buffer.from('plugin'), keepAlive: false })
+    const host = steps.find(step => step.name === 'dsh-cloud-host')
+    expect(host?.keepAlive).toBe(false)
+  })
+
+  it('skips npm ci when the pinned runtime is already present', async () => {
+    const steps: Array<{ kind: string; name?: string; command?: string }> = []
+    const preview = { spec: { url: 'https://dsh-session.preview.example' }, tokens: { create: async () => ({ value: 'browser-token' }) } }
+    const sandbox = {
+      previews: { createIfNotExists: async () => preview },
+      fs: {
+        write: async () => undefined,
+        writeBinary: async () => undefined,
+      },
+      process: {
+        exec: async (input: { name: string; command?: string }) => {
+          steps.push({ kind: 'exec', name: input.name, command: input.command })
+          if (input.name.startsWith('dsh-host-directories-')) return { exitCode: 0, stdout: 'seeded' }
+          if (input.name.startsWith('dsh-host-install-')) return { exitCode: 0, stdout: 'reused' }
+          return { exitCode: 0, stdout: '' }
+        },
+      },
+    }
+    const seed = { sandboxName: 'sbx-hot', workspace: 'ws', session: { meta: { cwd: '/workspace' } } }
+    await bootCloudHost(sandbox as never, seed as never, {}, {}, { archive: async () => Buffer.from('plugin') })
+    const install = steps.find(step => step.name?.startsWith('dsh-host-install-'))
+    expect(install?.command).toContain('printf reused')
   })
 
   it('pins every overridden Cordis package to the version the lockfile resolves', async () => {

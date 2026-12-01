@@ -147,6 +147,10 @@ export class BlaxelSessionRuntime extends Service {
     return await this.settings.saveDefaults(value)
   }
 
+  async defaults(): Promise<SandboxDefaults> {
+    return await this.settings.defaults()
+  }
+
   async switchWorkspace(value: unknown): Promise<BlaxelSettingsStatus> {
     this.assertNoRunningSandboxes('switch workspaces')
     const status = await this.settings.switchWorkspace(value)
@@ -221,7 +225,7 @@ export class BlaxelSessionRuntime extends Service {
         archivePath: snapshot.archivePath,
         image: defaults.image,
         memory: defaults.memory,
-        ...(cloud ? { ports: [{ target: 5173, protocol: 'HTTP' }], ttl: defaults.ttl ?? '24h' } : {}),
+        ...(cloud ? { ports: [{ target: 5173, protocol: 'HTTP' }], ttl: defaults.ttl ?? '1h' } : {}),
         ...(defaults.region === undefined ? {} : { region: defaults.region }),
         ...(defaults.ttl === undefined ? {} : { ttl: defaults.ttl }),
       }))
@@ -454,7 +458,10 @@ export class BlaxelSessionRuntime extends Service {
   }
 
   /** Applies remote edits locally, then removes the remote binding and sandbox. */
-  async moveChangesLocal(sessionId: string): Promise<{ repoRoot: string; divergence: DivergenceSummary }> {
+  async moveChangesLocal(
+    sessionId: string,
+    resolutions?: import('../web/conflict.js').ConflictResolution[],
+  ): Promise<{ repoRoot: string; divergence: DivergenceSummary }> {
     await this.recovery
     const session = this.sessions.get(sessionId)
     if (session === undefined) throw new Error('Reconnect this sandbox session before moving its changes locally')
@@ -464,7 +471,30 @@ export class BlaxelSessionRuntime extends Service {
     const result = await reader.read()
     if (!result.available) throw new Error(result.reason)
     const patch = await reader.patch()
-    await applySandboxPatch(session.provenance.repoRoot, patch)
+    const readRemote = async (relativePath: string): Promise<string | undefined> => {
+      try {
+        const sandbox = await session.runtime.getSandbox()
+        const absolute = `${session.runtime.workspaceRoot.replace(/\/$/, '')}/${relativePath}`
+        const text = await sandbox.fs.read(absolute)
+        return typeof text === 'string' ? text : undefined
+      } catch {
+        return undefined
+      }
+    }
+    try {
+      await applySandboxPatch(session.provenance.repoRoot, patch, {
+        ...(resolutions === undefined ? {} : { resolutions }),
+        readRemote,
+      })
+    } catch (error) {
+      const { enrichConflictDetails, isSandboxConflictError } = await import('../web/conflict.js')
+      if (isSandboxConflictError(error)) {
+        throw Object.assign(error, {
+          conflict: await enrichConflictDetails(session.provenance.repoRoot, error, readRemote),
+        })
+      }
+      throw error
+    }
     try {
       await this.close(sessionId)
     } catch (error) {

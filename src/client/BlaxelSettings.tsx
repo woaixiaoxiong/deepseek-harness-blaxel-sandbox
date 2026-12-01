@@ -157,7 +157,7 @@ export function BlaxelSettings(): ReactNode {
   const [apiKey, setApiKey] = useState('')
   const [browserLogin, setBrowserLogin] = useState<BrowserLoginState>()
   const [browserWorkspace, setBrowserWorkspace] = useState('')
-  const [defaults, setDefaults] = useState<SandboxDefaults>({ image: 'blaxel/ts-app:latest', memory: 4096 })
+  const [defaults, setDefaults] = useState<SandboxDefaults>({ image: 'blaxel/ts-app:latest', memory: 4096, ttl: '1h', keepAlive: true })
   const [editingDefaults, setEditingDefaults] = useState(false)
 
   const refresh = useCallback(async () => {
@@ -432,6 +432,18 @@ export function BlaxelSettings(): ReactNode {
               <select disabled={!defaultsVerified} style={input} value={defaults.ttl ?? ''} onChange={event => { setEditingDefaults(true); setDefaults({ ...defaults, ttl: event.target.value || undefined }) }}>
                 {choices.idleDeletion.map(item => <option disabled={item.available === false} key={item.value} value={item.value}>{item.label}</option>)}
               </select>
+            </label>
+            <label style={{ ...label, alignItems: 'start' }}>
+              <span>Keep cloud host active</span>
+              <span style={{ alignItems: 'center', display: 'flex', gap: 8, fontWeight: 400 }}>
+                <input
+                  checked={defaults.keepAlive !== false}
+                  disabled={!defaultsVerified}
+                  type="checkbox"
+                  onChange={event => { setEditingDefaults(true); setDefaults({ ...defaults, keepAlive: event.target.checked }) }}
+                />
+                <span style={muted}>When on, Blaxel `keepAlive` blocks standby and active GB·seconds keep accruing while the host process runs. Turn off so idle sandboxes can enter standby (storage-only). Does not extend TTL.</span>
+              </span>
             </label>
           </div>
         </details>

@@ -14,6 +14,7 @@ import type { CloudBinding } from './session-runtime/binding-store.js'
 import { cloudModel } from './cloud/model.js'
 import { cloudHostProvider, type CloudSessionHandle, type PreparedCloudHost } from './cloud-host/index.js'
 import { importSessionTail, localPermissions, sessionPrefixHash, validateSessionTransfer, withLocalPermissions } from './cloud/session-transfer.js'
+import { enrichConflictDetails, isSandboxConflictError, type ConflictResolution } from './web/conflict.js'
 import { applySandboxPatch } from './web/local-sync.js'
 import type { CloudExecutionOwner } from './cloud-gateway.js'
 import { requireTransferSize, exportImages, importImages, type TransferImage } from './cloud/attachments.js'
@@ -231,7 +232,11 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
     return receipt.result
   }
 
-  async returnLocal(sessionId: string, reviewHash: string): Promise<Record<string, unknown>> {
+  async returnLocal(
+    sessionId: string,
+    reviewHash: string,
+    resolutions?: ConflictResolution[],
+  ): Promise<Record<string, unknown>> {
     if (this.returning.has(sessionId)) throw new Error('This session is already moving back to local')
     const binding = this.host().binding(sessionId)
     try {
@@ -289,7 +294,21 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
       if (createHash('sha256').update(patch.text).digest('hex') !== reviewHash) throw new Error('The sandbox changed after your review. Review the latest changes before applying them.')
       host.updateBinding(sessionId, { ...binding.cloud, phase: 'returning' })
       await importImages(this.ctx.attachments, [transcript, ...related], frozen.images as TransferImage[] | undefined)
-      await applySandboxPatch(binding.sourceRoot, patch)
+      const readRemote = async (relativePath: string): Promise<string | undefined> =>
+        await host.readWorkspaceText(connected!, relativePath)
+      try {
+        await applySandboxPatch(binding.sourceRoot, patch, {
+          ...(resolutions === undefined ? {} : { resolutions }),
+          readRemote,
+        })
+      } catch (error) {
+        if (isSandboxConflictError(error)) {
+          throw Object.assign(error, {
+            conflict: await enrichConflictDetails(binding.sourceRoot, error, readRemote),
+          })
+        }
+        throw error
+      }
       applied = true
       const importedEvents = transcript.events.length - local.events.length
       if (agent !== undefined) {

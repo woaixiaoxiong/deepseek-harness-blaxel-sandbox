@@ -1,7 +1,19 @@
 import { launching } from './launch-steps.js'
 import { BlaxelChangeReview } from './BlaxelChangeReview.js'
+import { BlaxelConflictResolver } from './BlaxelConflictResolver.js'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { openCloudSession, reviewCloudChanges, closeBlaxel, inspectBlaxelChanges, moveBlaxelChangesLocal, reconnectBlaxelSandbox, SandboxMissingError, type ReconnectOutcome } from './api.js'
+import {
+  openCloudSession,
+  reviewCloudChanges,
+  closeBlaxel,
+  inspectBlaxelChanges,
+  moveBlaxelChangesLocal,
+  reconnectBlaxelSandbox,
+  SandboxMissingError,
+  SyncConflictError,
+  type ConflictResolution,
+  type ReconnectOutcome,
+} from './api.js'
 import { SandboxIcon } from './BlaxelSidebarMarker.js'
 import { useBlaxelConfirmation, type ConfirmBlaxelAction } from './BlaxelConfirmDialog.js'
 import { refreshBlaxelStatus, useBlaxelStatus } from './useBlaxelStatus.js'
@@ -145,12 +157,37 @@ export function moveLocalConfirmation(changed: number): string {
   return `Move this session back to local? ${files} will be applied to the original worktree, keeping compatible local edits, then the sandbox will stop. If any file conflicts, neither copy will change and the sandbox will stay available.`
 }
 
+/** Fail-closed conflict loop: never writes until the user confirms per-path choices. */
+export async function syncWithConflictUi(
+  sessionId: string,
+  confirm: ConfirmBlaxelAction,
+  reviewHash: string | undefined,
+  resolutions?: ConflictResolution[],
+): Promise<'done' | 'cancelled'> {
+  try {
+    await moveBlaxelChangesLocal(sessionId, reviewHash, resolutions)
+    return 'done'
+  } catch (error) {
+    if (!(error instanceof SyncConflictError)) throw error
+    let chosen: ConflictResolution[] = error.conflict.files.map(file => ({ path: file.path, action: 'local' as const }))
+    const accepted = await confirm({
+      title: 'Resolve file conflicts',
+      message: 'Nothing was written locally. Pick keep local, keep remote, or a manual merge for each path, then retry. The sandbox stays available.',
+      confirmLabel: 'Apply choices and retry',
+      details: <BlaxelConflictResolver conflict={error.conflict} onChange={next => { chosen = next }} />,
+    })
+    if (!accepted) return 'cancelled'
+    return await syncWithConflictUi(sessionId, confirm, reviewHash, chosen)
+  }
+}
+
 /** Every return surface uses the same reviewed transaction. */
 export async function reviewAndReturn(sessionId: string, cloud: boolean, confirm: ConfirmBlaxelAction): Promise<boolean> {
   if (cloud) {
     const review = await reviewCloudChanges(sessionId)
     if (!await confirm({ title: 'Bring your session back', message: 'Review the changes below. Your conversation will return with them. Compatible local edits are preserved, and the sandbox stops after a successful transfer.', confirmLabel: review.divergence.changed === 0 ? 'Move session back' : 'Apply changes and move back', details: <BlaxelChangeReview review={review} /> })) return false
-    await moveBlaxelChangesLocal(sessionId, review.reviewHash)
+    const outcome = await syncWithConflictUi(sessionId, confirm, review.reviewHash)
+    if (outcome === 'cancelled') return false
     // Recreate native browser image handles and select the returned conversation,
     // including when return started from another session's Settings panel.
     const local = new URL('/', window.location.origin)
@@ -159,7 +196,8 @@ export async function reviewAndReturn(sessionId: string, cloud: boolean, confirm
   } else {
     const divergence = await inspectBlaxelChanges(sessionId)
     if (!await confirm({ title: 'Move back to local?', message: moveLocalConfirmation(divergence.changed), confirmLabel: 'Move back to local' })) return false
-    await moveBlaxelChangesLocal(sessionId)
+    const outcome = await syncWithConflictUi(sessionId, confirm, undefined)
+    if (outcome === 'cancelled') return false
   }
   return true
 }

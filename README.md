@@ -88,7 +88,8 @@ Before any sandbox is created, the plugin verifies that the session's selected m
 | `DSH_BLAXEL_IMAGE` | `blaxel/ts-app:latest` | Sandbox image |
 | `DSH_BLAXEL_MEMORY` | `4096` | Sandbox memory in MB |
 | `DSH_BLAXEL_REGION` | automatic | Sandbox region |
-| `DSH_BLAXEL_TTL` | 24h for cloud sessions | Maximum lifetime from sandbox creation |
+| `DSH_BLAXEL_TTL` | 1h for cloud sessions | Maximum lifetime from sandbox creation (shorter default frees slots sooner) |
+| `DSH_BLAXEL_KEEP_ALIVE` | true | When false, cloud host may enter Blaxel standby while idle (lower active compute) |
 
 CI may provide `BL_WORKSPACE` and `BL_API_KEY`. Blaxel credentials remain local; only the selected portable model key enters the cloud host.
 

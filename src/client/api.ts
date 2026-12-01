@@ -32,6 +32,37 @@ export interface SandboxDefaults {
   memory: number
   region?: string
   ttl?: string
+  keepAlive?: boolean
+}
+
+export interface ConflictFile {
+  path: string
+  local?: string
+  remote?: string
+  binary?: boolean
+}
+
+export interface ConflictDetails {
+  code: 'conflict'
+  recoveryPath: string
+  files: ConflictFile[]
+  message: string
+}
+
+export interface ConflictResolution {
+  path: string
+  action: 'local' | 'remote' | 'content'
+  content?: string
+}
+
+/** Move back stopped on a worktree conflict; local files were not written. */
+export class SyncConflictError extends Error {
+  readonly conflict: ConflictDetails
+  constructor(conflict: ConflictDetails) {
+    super(conflict.message)
+    this.name = 'SyncConflictError'
+    this.conflict = conflict
+  }
 }
 
 export interface BlaxelConnection {
@@ -162,6 +193,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function conflictFromPayload(payload: Record<string, unknown>): ConflictDetails | undefined {
+  if (payload.error !== 'conflict' || !isRecord(payload.conflict)) return undefined
+  const conflict = payload.conflict
+  if (typeof conflict.recoveryPath !== 'string' || !Array.isArray(conflict.files) || typeof conflict.message !== 'string') return undefined
+  return {
+    code: 'conflict',
+    recoveryPath: conflict.recoveryPath,
+    message: conflict.message,
+    files: conflict.files.flatMap(item => {
+      if (!isRecord(item) || typeof item.path !== 'string') return []
+      return [{
+        path: item.path,
+        ...(typeof item.local === 'string' ? { local: item.local } : {}),
+        ...(typeof item.remote === 'string' ? { remote: item.remote } : {}),
+        ...(item.binary === true ? { binary: true } : {}),
+      }]
+    }),
+  }
+}
+
 async function call<T extends ApiSuccess>(path: string, action?: Action, body?: Record<string, unknown>): Promise<T> {
   const response = await fetch(`/blaxel/api/${path}`, action === undefined ? undefined : {
     method: 'POST',
@@ -173,6 +224,10 @@ async function call<T extends ApiSuccess>(path: string, action?: Action, body?: 
   })
   const payload: unknown = await response.json()
   if (!response.ok || !isRecord(payload) || payload.ok !== true) {
+    if (response.status === 409 && isRecord(payload)) {
+      const conflict = conflictFromPayload(payload)
+      if (conflict !== undefined) throw new SyncConflictError(conflict)
+    }
     const code = isRecord(payload) && typeof payload.error === 'string' ? payload.error : undefined
     throw new Error(code === undefined ? `The Blaxel request failed (HTTP ${String(response.status)})` : userFacing(code))
   }
@@ -239,8 +294,16 @@ export async function inspectBlaxelChanges(sessionId: string): Promise<Divergenc
   return (await call<ApiSuccess & { divergence: DivergenceSummary }>('divergence', 'divergence', { sessionId })).divergence
 }
 
-export async function moveBlaxelChangesLocal(sessionId: string, reviewHash?: string): Promise<{ repoRoot: string; divergence: DivergenceSummary }> {
-  const result = await call<ApiSuccess & { repoRoot: string; divergence: DivergenceSummary }>('sync-local', 'sync-local', { sessionId, ...(reviewHash === undefined ? {} : { reviewHash }) })
+export async function moveBlaxelChangesLocal(
+  sessionId: string,
+  reviewHash?: string,
+  resolutions?: ConflictResolution[],
+): Promise<{ repoRoot: string; divergence: DivergenceSummary }> {
+  const result = await call<ApiSuccess & { repoRoot: string; divergence: DivergenceSummary }>('sync-local', 'sync-local', {
+    sessionId,
+    ...(reviewHash === undefined ? {} : { reviewHash }),
+    ...(resolutions === undefined ? {} : { resolutions }),
+  })
   return { repoRoot: result.repoRoot, divergence: result.divergence }
 }
 
