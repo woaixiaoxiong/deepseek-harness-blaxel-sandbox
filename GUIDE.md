@@ -101,6 +101,8 @@ The following host environment variables provide initial defaults when no saved 
 | `DSH_BLAXEL_TTL` | Maximum lifetime such as `1h` or `4h` (cloud default `1h`) |
 | `DSH_BLAXEL_KEEP_ALIVE` | `true`/`false` — cloud host process keepAlive (blocks Blaxel standby when true) |
 
+Move readiness logs `dsh-blaxel move timing:` lines on stderr. Cloud host install splits into `npm_ci` (locked runtime) and `npm_plugin` (plugin tarball). Same-sandbox retries with matching lockfile/plugin stamps log `reused:true` and skip work; a failed plugin step can retry as `plugin_only` without redoing `npm ci`. Cross-sandbox warm caches still need a custom image or volume (Host gap on stock `blaxel/ts-app`).
+
 ## Start a sandbox session
 
 Open a Git-backed workspace in DSH and create or select a session.

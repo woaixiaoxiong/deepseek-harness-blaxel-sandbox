@@ -13,6 +13,7 @@
 - Default cloud sandbox TTL fallback is **1h** (was 24h); Settings still offers longer lifetimes. Shorter TTL frees concurrent slots sooner.
 - Settings / `DSH_BLAXEL_KEEP_ALIVE` can disable cloud-host `keepAlive` so idle sandboxes may enter Blaxel standby (storage-only) instead of accruing active GB·seconds for the whole Host lifetime.
 - Cloud bootstrap skips `npm ci` when the pinned DSH + plugin tree is already present in the same sandbox (retry / hot reuse) and logs `reused` on the `npm_ci` timing line. Cross-sandbox warm caches need a custom image or volume (**Host gap** on stock `blaxel/ts-app`).
+- Cloud bootstrap keys same-sandbox reuse on lockfile + plugin **stamps**, splits timing into `npm_ci` / `npm_plugin`, and on a failed plugin step retries with `plugin_only` (no full `npm ci`). Cross-sandbox Volumes / prewarm images remain a **Host gap** (no self-built cloud).
 - Move-back conflicts return HTTP **409** with structured conflict details and a GUI to keep local, keep remote, or manually merge per path before retrying. Fail-closed: no local writes until those choices are applied.
 
 ## 0.1.4 - 2026-10-01
