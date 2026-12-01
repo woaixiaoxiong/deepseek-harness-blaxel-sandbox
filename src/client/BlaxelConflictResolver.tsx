@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { ConflictDetails, ConflictResolution } from './api.js'
+import { conflictChoiceLabel, conflictResolverIntro, displayRecoveryPath, type ConflictChoice } from './conflict-ux.js'
 
 const button: CSSProperties = {
   background: 'transparent',
@@ -22,11 +23,9 @@ const primary: CSSProperties = {
 
 const muted: CSSProperties = { color: 'var(--dsw-alias-label-secondary, #aaa)', fontSize: 12, lineHeight: 1.5 }
 
-type Choice = 'local' | 'remote' | 'content'
-
 function buildResolutions(
   files: ConflictDetails['files'],
-  choices: Record<string, Choice>,
+  choices: Record<string, ConflictChoice>,
   edits: Record<string, string>,
 ): ConflictResolution[] {
   return files.map(file => {
@@ -36,6 +35,29 @@ function buildResolutions(
   })
 }
 
+function RecoveryPathRow(props: { recoveryPath: string }): ReactNode {
+  const display = displayRecoveryPath(props.recoveryPath)
+  const [copied, setCopied] = useState(false)
+  return <div style={{ alignItems: 'flex-start', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+    <p style={{ ...muted, margin: 0 }}>
+      Recovery patch: <code style={{ overflowWrap: 'anywhere' }} title={props.recoveryPath}>{display}</code>
+    </p>
+    <button
+      type="button"
+      style={button}
+      aria-label="Copy recovery patch path"
+      onClick={() => {
+        void navigator.clipboard.writeText(props.recoveryPath).then(() => {
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1500)
+        }).catch(() => {
+          setCopied(false)
+        })
+      }}
+    >{copied ? 'Copied' : 'Copy path'}</button>
+  </div>
+}
+
 /** Fail-closed conflict UI embedded in the confirm dialog; choices stream out via onChange. */
 export function BlaxelConflictResolver(props: {
   conflict: ConflictDetails
@@ -43,7 +65,7 @@ export function BlaxelConflictResolver(props: {
 }): ReactNode {
   const files = props.conflict.files
   const [active, setActive] = useState(files[0]?.path ?? '')
-  const [choices, setChoices] = useState<Record<string, Choice>>(() => Object.fromEntries(files.map(file => [file.path, 'local' as Choice])))
+  const [choices, setChoices] = useState<Record<string, ConflictChoice>>(() => Object.fromEntries(files.map(file => [file.path, 'local' as ConflictChoice])))
   const [edits, setEdits] = useState<Record<string, string>>(() => Object.fromEntries(files.map(file => [file.path, file.local ?? file.remote ?? ''])))
   const current = useMemo(() => files.find(file => file.path === active) ?? files[0], [active, files])
 
@@ -53,16 +75,15 @@ export function BlaxelConflictResolver(props: {
 
   if (files.length === 0) {
     return <section aria-label="Conflict resolver" style={{ display: 'grid', gap: 12 }}>
-      <p style={muted}>{props.conflict.message}</p>
-      <p style={muted}>Recovery patch: <code>{props.conflict.recoveryPath}</code></p>
+      <p style={muted}>{conflictResolverIntro(0)}</p>
+      {props.conflict.message.trim() === '' ? null : <p style={muted}>{props.conflict.message}</p>}
+      <RecoveryPathRow recoveryPath={props.conflict.recoveryPath} />
     </section>
   }
 
   return <section aria-label="Conflict resolver" style={{ display: 'grid', gap: 12 }}>
-    <p style={muted}>
-      Local files were not changed. Choose keep local, keep remote, or edit a merge for each path, then retry.
-      Recovery patch: <code style={{ overflowWrap: 'anywhere' }}>{props.conflict.recoveryPath}</code>
-    </p>
+    <p style={muted}>{conflictResolverIntro(files.length)}</p>
+    <RecoveryPathRow recoveryPath={props.conflict.recoveryPath} />
     <div style={{ display: 'grid', gap: 10, gridTemplateColumns: 'minmax(140px, 0.35fr) minmax(0, 1fr)' }}>
       <ul style={{ listStyle: 'none', margin: 0, maxHeight: '42vh', overflow: 'auto', padding: 0 }}>
         {files.map(file => <li key={file.path}>
@@ -80,7 +101,7 @@ export function BlaxelConflictResolver(props: {
             onClick={() => setActive(file.path)}
           >
             <code style={{ overflowWrap: 'anywhere' }}>{file.path}</code>
-            <div style={{ ...muted, marginTop: 2 }}>{choices[file.path] ?? 'local'}</div>
+            <div style={{ ...muted, marginTop: 2 }}>{conflictChoiceLabel(choices[file.path])}</div>
           </button>
         </li>)}
       </ul>
@@ -90,7 +111,7 @@ export function BlaxelConflictResolver(props: {
           <button type="button" style={choices[current.path] === 'remote' ? primary : button} onClick={() => setChoices({ ...choices, [current.path]: 'remote' })}>Keep remote</button>
           <button type="button" style={choices[current.path] === 'content' ? primary : button} disabled={current.binary === true} onClick={() => setChoices({ ...choices, [current.path]: 'content' })}>Manual merge</button>
         </div>
-        {current.binary === true ? <p style={muted}>This path looks binary or incomplete on one side. Prefer keep local / keep remote, or merge offline using the recovery patch.</p> : null}
+        {current.binary === true ? <p style={muted}>This path looks binary or incomplete on one side. Prefer Keep local / Keep remote, or merge offline using the recovery patch.</p> : null}
         <div style={{ display: 'grid', gap: 8, gridTemplateColumns: '1fr 1fr' }}>
           <label style={{ display: 'grid', gap: 4, minWidth: 0 }}>
             <span style={{ fontWeight: 600 }}>Local</span>
