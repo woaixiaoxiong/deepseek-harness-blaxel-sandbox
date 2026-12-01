@@ -5,6 +5,7 @@ import {
   resetTarExecutableCache,
   resolveTarExecutable,
   tarCreateArgs,
+  tarSpawnEnv,
   win32TarCandidates,
 } from '../src/web/workspace-snapshot.js'
 
@@ -75,6 +76,26 @@ describe('Windows archive tar selection', () => {
     expect(gitUsr).toBeGreaterThanOrEqual(0)
     expect(system32).toBeGreaterThan(gitUsr)
     expect(normalized[0]).toBe('c:\\program files\\git\\usr\\bin\\tar.exe')
+  })
+
+  it('prepends absolute Git tar dir to PATH so gzip is found without hand edits', () => {
+    const env = tarSpawnEnv(
+      'C:\\Program Files\\Git\\usr\\bin\\tar.exe',
+      { Path: 'C:\\Windows\\System32;C:\\Windows', COPYFILE_DISABLE: '0' },
+      'win32',
+    )
+    expect(env.COPYFILE_DISABLE).toBe('1')
+    expect(env.Path?.toLowerCase().startsWith('c:\\program files\\git\\usr\\bin;')).toBe(true)
+    expect(env.Path).toContain('C:\\Windows\\System32')
+  })
+
+  it('does not duplicate tar dir when it is already on PATH', () => {
+    const env = tarSpawnEnv(
+      'C:\\Program Files\\Git\\usr\\bin\\tar.exe',
+      { Path: 'C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32' },
+      'win32',
+    )
+    expect(env.Path).toBe('C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32')
   })
 
   it('prefers a probed GNU tar over System32 bsdtar without requiring PATH edits', async () => {

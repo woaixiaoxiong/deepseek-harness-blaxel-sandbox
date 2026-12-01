@@ -293,6 +293,27 @@ export async function resolveTarExecutable(deps: ResolveTarDeps = {}): Promise<T
 }
 
 /**
+ * Git's GNU `tar -z` shells out to `gzip` from PATH. Preferring an absolute
+ * `...\Git\usr\bin\tar.exe` is not enough when System32 is ahead of that dir —
+ * prepend the tar directory so gzip/xz helpers resolve without a hand-edited PATH.
+ */
+export function tarSpawnEnv(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...env, COPYFILE_DISABLE: '1' }
+  if (platform !== 'win32' || !isAbsolute(command)) return next
+  const binDir = dirname(command)
+  const pathKey = Object.keys(next).find(key => key.toLowerCase() === 'path') ?? 'Path'
+  const current = next[pathKey] ?? ''
+  const parts = current.split(';').filter(Boolean)
+  if (parts.some(part => part.toLowerCase() === binDir.toLowerCase())) return next
+  next[pathKey] = parts.length === 0 ? binDir : `${binDir};${current}`
+  return next
+}
+
+/**
  * Args for creating a local snapshot archive.
  * Prefer a relative archive name (spawn cwd = archive dir) so GNU tar never sees `C:`.
  * `--force-local` is only for GNU when an absolute colon path is unavoidable; never for bsdtar.
@@ -340,8 +361,9 @@ async function createTar(root: string, archivePath: string, paths: string[], rep
       cwd: archiveDir,
       // macOS bsdtar otherwise serializes extended attributes as AppleDouble
       // `._*` files, which become ordinary source files after Linux extraction.
-      // Do not rely on caller-set TAR_OPTIONS or a hand-edited PATH.
-      env: { ...process.env, COPYFILE_DISABLE: '1' },
+      // Do not rely on caller-set TAR_OPTIONS or a hand-edited PATH; win32 still
+      // prepends Git usr\bin so GNU tar can find gzip next to itself.
+      env: tarSpawnEnv(command),
       stdio: ['pipe', 'ignore', 'pipe'],
       windowsHide: true,
     })

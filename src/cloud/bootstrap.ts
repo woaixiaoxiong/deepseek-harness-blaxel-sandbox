@@ -9,7 +9,7 @@ import { stringify } from 'yaml'
 import type { SandboxInstance } from '@blaxel/core'
 import type { CloudSeed } from '../cloud-guest.js'
 import { CLOUD_ROOT } from '../cloud-guest.js'
-import { resolveTarExecutable } from '../web/workspace-snapshot.js'
+import { resolveTarExecutable, tarSpawnEnv } from '../web/workspace-snapshot.js'
 import { timeMoveSegment } from '../shared/wall-clock.js'
 import { MAX_TRANSFER_BYTES, requireTransferSize } from './attachments.js'
 
@@ -31,6 +31,7 @@ async function packageArchive(): Promise<Buffer> {
     const { command } = await resolveTarExecutable()
     await execFileAsync(command, ['-czf', 'plugin.tgz', 'package'], {
       cwd: temp,
+      env: tarSpawnEnv(command),
       maxBuffer: 1024 * 1024,
       windowsHide: true,
     })
