@@ -86,8 +86,10 @@ Memory is shown directly. Expand **Advanced settings** to change the sandbox ima
 | Sandbox image | `blaxel/ts-app:latest` | Debian and glibc image prepared for common TypeScript workloads |
 | Memory | `4096` MB | Filtered by the workspace memory limit |
 | Region | Automatic | Filtered by workspace availability |
-| Maximum lifetime | 1h for cloud sessions (was 24h) | Filtered by the workspace TTL limit; shorter TTL frees concurrent sandbox slots sooner |
+| Maximum lifetime | 1h for cloud sessions (was 24h) | Filtered by the workspace TTL limit; shorter TTL frees concurrent sandbox slots sooner. TTL is a hard stop / slot freer — not a lower rate while keepAlive holds the box active |
 | Keep cloud host active | On | Blaxel `keepAlive` on `dsh-cloud-host`. Turn **off** so idle sandboxes can enter standby (no compute); Turn **on** to avoid standby during long gaps between turns |
+
+Settings → **Advanced settings** opens with a short **cost tips** blurb: active GB·seconds at the public unit **$0.0000115/GB·s**, turn off keepAlive for idle standby, prefer a short TTL for slots, and Move back / Discard when done. Cold/hot billing matrices show keepAlive idle time dominates ΔGB·s more than short reconnect walls — do not invent other dollar figures in the UI.
 
 Saved defaults affect new sandboxes. Existing sessions keep their current resources.
 
@@ -166,7 +168,7 @@ Files are copied when a sandbox starts and transferred back when you select Move
 
 Reconnecting never uploads newer local files over the existing sandbox. The plugin does not choose a winner based on file timestamps. Sandbox-created Git commits contribute file changes to the return patch; their commit history is not imported into the local repository.
 
-An exact already-applied patch is safe to retry. When Move back hits a conflict, the UI lists each conflicting path with local and remote text (when available) so you can **Keep local**, **Keep remote**, or **Manual merge**, then retry. Fail-closed still applies: nothing is written until you confirm those choices. A recovery patch is also saved under `.git/dsh-blaxel/` for offline review. Discard permanently loses any unreturned cloud conversation and files, even when you have manually copied some file changes.
+An exact already-applied patch is safe to retry. When Move back hits a conflict, the UI lists each conflicting path with local and remote text (when available) so you can **Keep local**, **Keep remote**, or **Manual merge**, then retry. Unresolved paths default to Keep local. A second conflict after Apply reopens as **Still conflicting** with the remaining paths. If paths cannot be listed, the dialog shows the recovery patch (repo-relative `.git/dsh-blaxel/...` with Copy path) and **Retry Move back** after an offline merge — without sending empty resolutions. Fail-closed still applies: nothing is written until you confirm. The same apply path covers cloud `pullResults` → `feed.patch` and local reader patches. Discard permanently loses any unreturned cloud conversation and files, even when you have manually copied some file changes.
 
 ## Discard a sandbox
 

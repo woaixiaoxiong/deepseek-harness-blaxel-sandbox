@@ -16,6 +16,12 @@ import {
 } from './api.js'
 import { SandboxIcon } from './BlaxelSidebarMarker.js'
 import { useBlaxelConfirmation, type ConfirmBlaxelAction } from './BlaxelConfirmDialog.js'
+import {
+  conflictConfirmLabel,
+  conflictDialogMessage,
+  conflictDialogTitle,
+  resolutionsForRetry,
+} from './conflict-ux.js'
 import { refreshBlaxelStatus, useBlaxelStatus } from './useBlaxelStatus.js'
 
 const CHAT_ATTRIBUTE = 'data-blaxel-sandbox-chat'
@@ -163,21 +169,34 @@ export async function syncWithConflictUi(
   confirm: ConfirmBlaxelAction,
   reviewHash: string | undefined,
   resolutions?: ConflictResolution[],
+  attempt = 1,
 ): Promise<'done' | 'cancelled'> {
   try {
     await moveBlaxelChangesLocal(sessionId, reviewHash, resolutions)
     return 'done'
   } catch (error) {
-    if (!(error instanceof SyncConflictError)) throw error
+    if (!(error instanceof SyncConflictError)) {
+      if (attempt > 1) {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new Error(`Conflict apply failed: ${detail}`, { cause: error })
+      }
+      throw error
+    }
     let chosen: ConflictResolution[] = error.conflict.files.map(file => ({ path: file.path, action: 'local' as const }))
     const accepted = await confirm({
-      title: 'Resolve file conflicts',
-      message: 'Nothing was written locally. Pick keep local, keep remote, or a manual merge for each path, then retry. The sandbox stays available.',
-      confirmLabel: 'Apply choices and retry',
+      title: conflictDialogTitle(error.conflict.files.length, attempt),
+      message: conflictDialogMessage(error.conflict, attempt),
+      confirmLabel: conflictConfirmLabel(error.conflict.files.length, attempt),
       details: <BlaxelConflictResolver conflict={error.conflict} onChange={next => { chosen = next }} />,
     })
     if (!accepted) return 'cancelled'
-    return await syncWithConflictUi(sessionId, confirm, reviewHash, chosen)
+    return await syncWithConflictUi(
+      sessionId,
+      confirm,
+      reviewHash,
+      resolutionsForRetry(error.conflict, chosen),
+      attempt + 1,
+    )
   }
 }
 

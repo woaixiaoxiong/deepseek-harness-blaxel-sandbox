@@ -21,6 +21,7 @@ import {
 } from './api.js'
 import { SandboxIcon } from './BlaxelSidebarMarker.js'
 import { useBlaxelConfirmation } from './BlaxelConfirmDialog.js'
+import { billingCostTips, keepAliveHelpText, ttlHelpText } from './billing-ux.js'
 import { continueLocallyConfirmation, reconnectNotice, reconnectWithConsent, sandboxConsoleUrl, reviewAndReturn } from './BlaxelSandboxBanner.js'
 
 const card: CSSProperties = {
@@ -418,6 +419,7 @@ export function BlaxelSettings(): ReactNode {
         <details>
           <summary style={{ ...muted, cursor: 'pointer' }}>Advanced settings</summary>
           <div style={{ display: 'grid', gap: 10, paddingTop: 12 }}>
+            <p style={{ ...muted, margin: 0 }} aria-label="Cost tips">{billingCostTips()}</p>
             <label style={label}>Sandbox image
               <select disabled={!defaultsVerified} required style={input} value={defaults.image} onChange={event => { setEditingDefaults(true); setDefaults({ ...defaults, image: event.target.value }) }}>
                 {choices.images.map(item => <option disabled={item.available === false} key={item.value} value={item.value}>{item.label}</option>)}
@@ -432,6 +434,7 @@ export function BlaxelSettings(): ReactNode {
               <select disabled={!defaultsVerified} style={input} value={defaults.ttl ?? ''} onChange={event => { setEditingDefaults(true); setDefaults({ ...defaults, ttl: event.target.value || undefined }) }}>
                 {choices.idleDeletion.map(item => <option disabled={item.available === false} key={item.value} value={item.value}>{item.label}</option>)}
               </select>
+              <span style={{ ...muted, fontWeight: 400 }}>{ttlHelpText()}</span>
             </label>
             <label style={{ ...label, alignItems: 'start' }}>
               <span>Keep cloud host active</span>
@@ -442,7 +445,7 @@ export function BlaxelSettings(): ReactNode {
                   type="checkbox"
                   onChange={event => { setEditingDefaults(true); setDefaults({ ...defaults, keepAlive: event.target.checked }) }}
                 />
-                <span style={muted}>When on, Blaxel `keepAlive` blocks standby and active GB·seconds keep accruing while the host process runs. Turn off so idle sandboxes can enter standby (storage-only). Does not extend TTL.</span>
+                <span style={muted}>{keepAliveHelpText()}</span>
               </span>
             </label>
           </div>
