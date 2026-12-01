@@ -58,6 +58,7 @@ function provider() {
     close: vi.fn(async () => undefined),
     updateCloud: vi.fn(),
     cloudProgress: vi.fn(),
+    defaults: vi.fn(async () => ({ image: 'blaxel/ts-app:latest', memory: 4096, ttl: '1h', keepAlive: true })),
   }
   return { host: new BlaxelCloudHostProvider(sessions as never), sessions, runtime, sandbox, prepared }
 }
@@ -112,7 +113,13 @@ describe('CloudHostProvider', () => {
     expect(bound.sessionId).toBe('session-1')
     expect(bound.name).toBe('dsh-abc')
     await host.bootAgent(bound, { session: { meta: { cwd: bound.cwd } } } as never, { model: 'm' }, { DSH_BLAXEL_CONTROL_TOKEN: 'token-1' })
-    expect(calls.boot).toHaveBeenCalledWith(sandbox, expect.anything(), { model: 'm' }, { DSH_BLAXEL_CONTROL_TOKEN: 'token-1' })
+    expect(calls.boot).toHaveBeenCalledWith(
+      sandbox,
+      expect.anything(),
+      { model: 'm' },
+      { DSH_BLAXEL_CONTROL_TOKEN: 'token-1' },
+      expect.objectContaining({ keepAlive: expect.any(Boolean) }),
+    )
     await host.waitReady(bound)
     await host.startAgent(bound)
     const opened = await host.openPreview(bound)

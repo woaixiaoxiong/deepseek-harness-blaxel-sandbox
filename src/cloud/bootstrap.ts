@@ -41,7 +41,27 @@ async function packageArchive(): Promise<Buffer> {
   } finally { await rm(temp, { recursive: true, force: true }) }
 }
 
-export async function bootCloudHost(sandbox: SandboxInstance, seed: Omit<CloudSeed, 'previewOrigin'>, settings: Record<string, unknown>, env: Record<string, string>, archive: () => Promise<Buffer> = packageArchive): Promise<void> {
+export interface BootCloudHostOptions {
+  archive?: () => Promise<Buffer>
+  /**
+   * When true (default), Blaxel keeps the sandbox active while `dsh-cloud-host` runs.
+   * Set false so idle sandboxes can enter standby (no compute) per Blaxel billing docs.
+   */
+  keepAlive?: boolean
+}
+
+export async function bootCloudHost(
+  sandbox: SandboxInstance,
+  seed: Omit<CloudSeed, 'previewOrigin'>,
+  settings: Record<string, unknown>,
+  env: Record<string, string>,
+  archiveOrOptions: (() => Promise<Buffer>) | BootCloudHostOptions = packageArchive,
+): Promise<void> {
+  const options: BootCloudHostOptions = typeof archiveOrOptions === 'function'
+    ? { archive: archiveOrOptions }
+    : archiveOrOptions
+  const archive = options.archive ?? packageArchive
+  const keepAlive = options.keepAlive !== false
   requireTransferSize(seed)
   const preview = await sandbox.previews.createIfNotExists({ metadata: { name: PREVIEW }, spec: { port: 5173, public: false } })
   const origin = preview.spec?.url
@@ -65,19 +85,40 @@ export async function bootCloudHost(sandbox: SandboxInstance, seed: Omit<CloudSe
     .replaceAll('__DSH_PREVIEW_HOST__', new URL(origin).host)
     .replaceAll('__DSH_PLUGIN_ROOT__', `${CLOUD_ROOT}/runtime/node_modules/@blaxel/dsh-sandbox`))
   const npmFlags = `--ignore-scripts --userconfig=${CLOUD_ROOT}/npmrc --globalconfig=/dev/null --no-audit --no-fund --omit=dev`
-  const install = await timeMoveSegment('npm_ci', async () => await sandbox.process.exec({
-    name: `dsh-host-install-${attempt}`,
-    command: `cd ${CLOUD_ROOT}/runtime && npm ci ${npmFlags} && npm install ${npmFlags} ${CLOUD_ROOT}/plugin.tgz && test "$(node -p "require('${CLOUD_ROOT}/runtime/node_modules/@deepseek-ai/dsh/package.json').version")" = ${DSH_VERSION} && ln -sfn ${CLOUD_ROOT}/runtime/node_modules ${CLOUD_ROOT}/home/profiles/web/node_modules`,
-    workingDir: CLOUD_ROOT,
-    waitForCompletion: true, timeout: 300,
-  }), { sandbox: seed.sandboxName })
+  // Hot reuse inside the same sandbox (retry cloud setup / re-seed): skip npm ci when the
+  // pinned DSH + plugin tree is already present. Cross-sandbox caches need a custom image or
+  // volume and are a Host gap on stock Blaxel ts-app.
+  const installCommand = [
+    `cd ${CLOUD_ROOT}/runtime`,
+    `if [ -d node_modules/@deepseek-ai/dsh ] && [ -d node_modules/@blaxel/dsh-sandbox ] `
+      + `&& [ "$(node -p "try{require('./node_modules/@deepseek-ai/dsh/package.json').version}catch(e){''}")" = "${DSH_VERSION}" ]; then`,
+    `  ln -sfn ${CLOUD_ROOT}/runtime/node_modules ${CLOUD_ROOT}/home/profiles/web/node_modules`,
+    '  printf reused',
+    'else',
+    `  npm ci ${npmFlags} && npm install ${npmFlags} ${CLOUD_ROOT}/plugin.tgz `
+      + `&& test "$(node -p "require('${CLOUD_ROOT}/runtime/node_modules/@deepseek-ai/dsh/package.json').version")" = ${DSH_VERSION} `
+      + `&& ln -sfn ${CLOUD_ROOT}/runtime/node_modules ${CLOUD_ROOT}/home/profiles/web/node_modules`,
+    '  printf installed',
+    'fi',
+  ].join('\n')
+  const npmTiming: Record<string, string | number | boolean> = { sandbox: seed.sandboxName, reused: false }
+  const install = await timeMoveSegment('npm_ci', async () => {
+    const result = await sandbox.process.exec({
+      name: `dsh-host-install-${attempt}`,
+      command: installCommand,
+      workingDir: CLOUD_ROOT,
+      waitForCompletion: true, timeout: 300,
+    })
+    npmTiming.reused = typeof result.stdout === 'string' && /\breused\b/.test(result.stdout)
+    return result
+  }, npmTiming)
   if (install.exitCode !== 0) throw new Error('The pinned DeepSeek Harness cloud runtime could not be installed; your local conversation is intact')
   await sandbox.process.exec({
     name: 'dsh-cloud-host',
     command: `node ${CLOUD_ROOT}/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --port 5173`,
     workingDir: seed.session.meta.cwd ?? '/workspace',
     env: { ...env, DSH_HOME: `${CLOUD_ROOT}/home`, DSH_BLAXEL_PREVIEW_ORIGIN: origin, DSH_BLAXEL_BROWSER_TOKEN: browserToken.value, DSH_BLAXEL_BROWSER_EXPIRES: String(browserExpires), DSH_BLAXEL_SANDBOX_NAME: seed.sandboxName, DSH_BLAXEL_WORKSPACE_NAME: seed.workspace },
-    timeout: 0, keepAlive: true, restartOnFailure: true, maxRestarts: 3,
+    timeout: 0, keepAlive, restartOnFailure: true, maxRestarts: 3,
   })
   const ready = await timeMoveSegment('dsh_web_listen', async () => await sandbox.process.exec({
     name: `dsh-host-ready-${attempt}`,

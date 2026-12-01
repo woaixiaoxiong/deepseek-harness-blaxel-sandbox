@@ -39,6 +39,7 @@ describe('integration User-Agent', () => {
     const { settings } = await import('@blaxel/core')
     process.env.BL_API_KEY ??= 'test-only'
     process.env.BL_WORKSPACE ??= 'example-workspace'
-    expect(settings.headers['User-Agent']).toMatch(new RegExp(`^blaxel/sdk/typescript/\\S+ \\([^)]+\\) blaxel/\\S+ ${INTEGRATION_PRODUCT_TOKEN.replace('/', '\\/')}$`))
+    // Host runtimes may inject extra product tokens (e.g. agent/cursor) before ours.
+    expect(settings.headers['User-Agent']).toMatch(new RegExp(`^blaxel/sdk/typescript/\\S+ \\([^)]+\\) blaxel/\\S+(?: \\S+)* ${INTEGRATION_PRODUCT_TOKEN.replace('/', '\\/')}$`))
   })
 })

@@ -62,6 +62,16 @@ describe('Blaxel settings', () => {
     expect(() => validateSandboxDefaults({ image: 'bad image', memory: 4096 })).toThrow('sandbox image')
     expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 12 })).toThrow('Memory')
     expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 4096, ttl: 'forever' })).toThrow('Idle deletion')
+    expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 4096, keepAlive: 'yes' as never })).toThrow('keepAlive')
+  })
+
+  it('accepts keepAlive and short TTL defaults', () => {
+    expect(validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 4096, ttl: '1h', keepAlive: false })).toEqual({
+      image: 'blaxel/node:latest',
+      memory: 4096,
+      ttl: '1h',
+      keepAlive: false,
+    })
   })
 
   it('refreshes a device login through the CLI before reloading SDK credentials', async () => {

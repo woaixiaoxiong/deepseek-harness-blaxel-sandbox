@@ -3,6 +3,15 @@ import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import {
+  SandboxConflictError,
+  conflictPathsFromNumstat,
+  patchForResolutions,
+  removeResolvedPath,
+  splitPatchByPath,
+  writeResolvedContent,
+  type ConflictResolution,
+} from './conflict.js'
 import type { DivergencePatch } from './divergence.js'
 import { inspectGitWorkspace } from './workspace-snapshot.js'
 
@@ -28,23 +37,10 @@ export function assertSafeSandboxPatch(text: string): void {
 }
 
 function parsePatchTargets(numstat: string): string[] {
-  const records = numstat.split('\0')
-  const targets: string[] = []
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    const firstTab = record.indexOf('\t')
-    const secondTab = firstTab === -1 ? -1 : record.indexOf('\t', firstTab + 1)
-    if (secondTab === -1) continue
-    const path = record.slice(secondTab + 1)
-    if (path !== '') {
-      targets.push(path)
-      continue
-    }
-    if (records[index + 1] !== undefined && records[index + 1] !== '') targets.push(records[index += 1])
-    if (records[index + 1] !== undefined && records[index + 1] !== '') targets.push(records[index += 1])
-  }
-  return targets
+  return conflictPathsFromNumstat(numstat)
 }
+
+const GIT_TIMEOUT_MS = 15_000
 
 async function assertSafeHostTargets(repoRoot: string, patchPath: string): Promise<void> {
   const { stdout } = await execFileAsync('git', [
@@ -54,7 +50,7 @@ async function assertSafeHostTargets(repoRoot: string, patchPath: string): Promi
     '-z',
     '--binary',
     patchPath,
-  ], { encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES })
+  ], { encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: GIT_TIMEOUT_MS })
   for (const target of parsePatchTargets(stdout)) {
     const absolute = resolve(repoRoot, target)
     const local = relative(repoRoot, absolute)
@@ -86,7 +82,7 @@ async function patchAlreadyApplied(repoRoot: string, patchPath: string): Promise
       '--binary',
       '--whitespace=nowarn',
       patchPath,
-    ], { encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES })
+    ], { encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: GIT_TIMEOUT_MS })
     return true
   } catch {
     return false
@@ -102,8 +98,11 @@ async function gitApply(repoRoot: string, patchPath: string, check: boolean): Pr
       '--binary',
       '--whitespace=nowarn',
       patchPath,
-    ], { encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES })
+    ], { encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES, timeout: GIT_TIMEOUT_MS })
   } catch (error) {
+    if (error instanceof Error && 'killed' in error && (error as { killed?: boolean }).killed) {
+      throw new Error('Git apply timed out while checking sandbox changes')
+    }
     const detail = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string'
       ? error.stderr.replaceAll(/\s+/g, ' ').trim().slice(0, 400)
       : ''
@@ -122,6 +121,7 @@ async function preserveConflictingPatch(repoRoot: string, patch: DivergencePatch
   const { stdout } = await execFileAsync('git', ['-C', repoRoot, 'rev-parse', '--absolute-git-dir'], {
     encoding: 'utf8',
     maxBuffer: MAX_GIT_OUTPUT_BYTES,
+    timeout: GIT_TIMEOUT_MS,
   })
   const directory = join(stdout.trim(), 'dsh-blaxel')
   await mkdir(directory, { mode: 0o700, recursive: true })
@@ -132,26 +132,68 @@ async function preserveConflictingPatch(repoRoot: string, patch: DivergencePatch
   return path
 }
 
+export interface ApplySandboxPatchOptions {
+  /** Explicit keep-local / keep-remote / manual merge choices from the conflict GUI. */
+  resolutions?: ConflictResolution[]
+  /** Sandbox (or reconstructed) UTF-8 contents for keep-remote / preview. */
+  readRemote?: (path: string) => Promise<string | undefined>
+}
+
+async function applyExplicitResolutions(
+  repoRoot: string,
+  resolutions: ConflictResolution[],
+  readRemote: ((path: string) => Promise<string | undefined>) | undefined,
+): Promise<void> {
+  for (const resolution of resolutions) {
+    if (resolution.action === 'local') continue
+    if (resolution.action === 'content') {
+      await writeResolvedContent(repoRoot, resolution.path, resolution.content ?? '')
+      continue
+    }
+    if (readRemote === undefined) throw new Error(`Could not read the sandbox copy of ${resolution.path}`)
+    const remote = await readRemote(resolution.path)
+    if (remote === undefined) await removeResolvedPath(repoRoot, resolution.path)
+    else await writeResolvedContent(repoRoot, resolution.path, remote)
+  }
+}
+
 /** Conflict-checks and applies one bounded sandbox patch to its original worktree. */
-export async function applySandboxPatch(repoRoot: string, patch: DivergencePatch): Promise<void> {
+export async function applySandboxPatch(
+  repoRoot: string,
+  patch: DivergencePatch,
+  options: ApplySandboxPatchOptions = {},
+): Promise<void> {
   if (patch.truncated) throw new Error('Sandbox changes exceed the automatic 1 MiB patch limit')
   if (patch.text === '') return
   assertSafeSandboxPatch(patch.text)
   const workspace = await inspectGitWorkspace(repoRoot)
+  const working = options.resolutions === undefined ? patch : patchForResolutions(patch, options.resolutions)
+  if (options.resolutions !== undefined) {
+    await applyExplicitResolutions(workspace.repoRoot, options.resolutions, options.readRemote)
+  }
+  if (working.text === '') return
   const directory = await mkdtemp(join(tmpdir(), 'dsh-blaxel-sync-'))
   const patchPath = join(directory, 'sandbox.patch')
   try {
-    await writeFile(patchPath, patch.text, { encoding: 'utf8', mode: 0o600 })
+    await writeFile(patchPath, working.text, { encoding: 'utf8', mode: 0o600 })
     await assertSafeHostTargets(workspace.repoRoot, patchPath)
     try {
       await gitApply(workspace.repoRoot, patchPath, true)
     } catch (error) {
       if (await patchAlreadyApplied(workspace.repoRoot, patchPath)) return
       const kept = await preserveConflictingPatch(workspace.repoRoot, patch)
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}. The sandbox changes were saved to ${kept}; `
+      const detail = error instanceof Error ? error.message : String(error)
+      let files = [...splitPatchByPath(working.text).keys()]
+      if (files.length === 0) {
+        const named = /(?:error:\s+)?(?:[^\n]*?[:\s])?([^\s:]+\.[A-Za-z0-9_.-]+)/.exec(detail)
+        if (named !== null) files = [named[1]!.replaceAll('\\', '/')]
+      }
+      throw new SandboxConflictError(
+        `${detail}. The sandbox changes were saved to ${kept}; `
         + 'the sandbox is still running. Review the saved patch and resolve the conflict before retrying. '
         + 'If you have already merged every sandbox change locally, retry Move back to local to finish restoring the session.',
+        kept,
+        files,
       )
     }
     await gitApply(workspace.repoRoot, patchPath, false)

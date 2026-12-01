@@ -100,7 +100,25 @@ export class BlaxelCloudHostProvider implements CloudHostProvider {
   }
 
   async bootAgent(host: CloudSessionHandle, seed: CloudAgentSeed, settings: Record<string, unknown>, env: Record<string, string>): Promise<void> {
-    await bootCloudHost(await this.sandbox(host), seed, settings, env)
+    const defaults = await this.sessions.defaults()
+    await bootCloudHost(await this.sandbox(host), seed, settings, env, {
+      keepAlive: defaults.keepAlive !== false,
+    })
+  }
+
+  async readWorkspaceText(host: CloudSessionHandle, relativePath: string): Promise<string | undefined> {
+    if (relativePath === '' || relativePath.includes('\0') || relativePath.includes('..')) {
+      throw new Error('Invalid workspace path')
+    }
+    try {
+      const runtime = this.connected(host).runtime
+      const sandbox = await this.sandbox(host)
+      const absolute = `${String(runtime.workspaceRoot).replace(/\/$/, '')}/${relativePath}`
+      const text = await sandbox.fs.read(absolute)
+      return typeof text === 'string' ? text : undefined
+    } catch {
+      return undefined
+    }
   }
 
   async agentRunning(host: CloudSessionHandle): Promise<boolean> {
