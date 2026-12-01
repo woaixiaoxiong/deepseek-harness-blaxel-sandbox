@@ -9,7 +9,7 @@ import { stringify } from 'yaml'
 import type { SandboxInstance } from '@blaxel/core'
 import type { CloudSeed } from '../cloud-guest.js'
 import { CLOUD_ROOT } from '../cloud-guest.js'
-import { archiveNeedsForceLocal } from '../web/workspace-snapshot.js'
+import { resolveTarExecutable } from '../web/workspace-snapshot.js'
 import { timeMoveSegment } from '../shared/wall-clock.js'
 import { MAX_TRANSFER_BYTES, requireTransferSize } from './attachments.js'
 
@@ -26,8 +26,14 @@ async function packageArchive(): Promise<Buffer> {
     for (const name of ['package.json', 'dist', 'patches', 'cordis.patch.yml', 'cloud.patch.yml']) {
       await cp(join(packageRoot, name), join(temp, 'package', name), { recursive: true })
     }
-    const forceLocal = archiveNeedsForceLocal(archive) ? ['--force-local'] : []
-    await execFileAsync('tar', [...forceLocal, '-czf', archive, '-C', temp, 'package'], { maxBuffer: 1024 * 1024 })
+    // Relative archive name + cwd avoids GNU `C:` host parsing and never needs
+    // --force-local (which System32 bsdtar rejects). Prefer Git GNU tar on win32.
+    const { command } = await resolveTarExecutable()
+    await execFileAsync(command, ['-czf', 'plugin.tgz', 'package'], {
+      cwd: temp,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+    })
     const bytes = await readFile(archive)
     if (bytes.length > 32 * 1024 * 1024) throw new Error('The cloud runtime package exceeds 32 MiB')
     return bytes
