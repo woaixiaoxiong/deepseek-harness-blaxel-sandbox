@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { isAbsolute, relative, resolve } from 'node:path'
 import { SessionId, type SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
+import { relocatePath } from './path-roots.js'
 import { MAX_SESSION_BYTES, validateSessionTransfer, type LocalPermissions } from './session-transfer.js'
 
 export interface SessionCheckpoint { id: string; seq: number; hash: string; permissions?: LocalPermissions }
@@ -57,7 +57,11 @@ export function validateRelated(root: string, value: unknown): SessionInspection
 }
 
 export function relocateSession(session: SessionInspection, source: string, destination: string): SessionInspection {
-  const suffix = relative(source, session.meta.cwd ?? source)
-  if (suffix === '..' || suffix.startsWith('../') || isAbsolute(suffix)) throw new Error('A child session uses files outside this project; move it separately before handing off this conversation')
-  return { ...session, meta: { ...session.meta, cwd: resolve(destination, suffix) } }
+  return {
+    ...session,
+    meta: {
+      ...session.meta,
+      cwd: relocatePath(session.meta.cwd ?? source, source, destination),
+    },
+  }
 }

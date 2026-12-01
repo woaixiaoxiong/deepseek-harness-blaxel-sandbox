@@ -57,6 +57,25 @@ function provider() {
     status: vi.fn(async () => ({ sandboxes: [{ sessionId: 'session-1', state: 'ready', cloud: { phase: 'remote' as const } }] })),
     close: vi.fn(async () => undefined),
     updateCloud: vi.fn(),
+    migrateBinding: vi.fn((sessionId: string, nextSourceRoot: string) => ({
+      sessionId,
+      sandboxName: 'dsh-abc',
+      cwd: '/workspace',
+      workspaceRoot: '/workspace',
+      sourceRoot: nextSourceRoot,
+      startedAt: 1,
+      workspace: 'ws',
+      environment: 'development' as const,
+      provenance: {
+        repoRoot: nextSourceRoot,
+        cwd: nextSourceRoot,
+        remoteCwd: '/workspace',
+        fileCount: 1,
+        skippedSensitive: 0,
+        archiveBytes: 10,
+      },
+      cloud: binding,
+    })),
     cloudProgress: vi.fn(),
     defaults: vi.fn(async () => ({ image: 'blaxel/ts-app:latest', memory: 4096, ttl: '1h', keepAlive: true })),
   }
@@ -245,5 +264,15 @@ describe('CloudHostProvider', () => {
     expect(sessions.close).toHaveBeenCalledWith('session-1')
     expect(sessions.updateCloud).toHaveBeenCalledWith('session-1', { ...binding, phase: 'returning' })
     expect(sessions.cloudProgress).toHaveBeenCalledWith('host', 'Cloud setup failed')
+  })
+
+  it('migrates local binding roots without changing the session or remote host', () => {
+    const { host, sessions } = provider()
+    const migrated = host.migrateBinding('session-1', '/Users/b/checkout')
+    expect(sessions.migrateBinding).toHaveBeenCalledWith('session-1', '/Users/b/checkout')
+    expect(migrated.sessionId).toBe('session-1')
+    expect(migrated.sandboxName).toBe('dsh-abc')
+    expect(migrated.sourceRoot).toBe('/Users/b/checkout')
+    expect(migrated.workspaceRoot).toBe('/workspace')
   })
 })

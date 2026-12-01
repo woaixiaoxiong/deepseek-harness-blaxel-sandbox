@@ -193,6 +193,10 @@ export class BlaxelCloudHostProvider implements CloudHostProvider {
     this.sessions.updateCloud(sessionId, cloud)
   }
 
+  migrateBinding(sessionId: string, nextSourceRoot: string): PersistedSandboxBinding {
+    return this.sessions.migrateBinding(sessionId, nextSourceRoot)
+  }
+
   reportProgress(step: 'host' | 'ready', error?: string): void {
     this.sessions.cloudProgress(step, error)
   }

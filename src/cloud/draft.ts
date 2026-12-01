@@ -1,10 +1,9 @@
-import { writePrivateJson } from './private-json.js'
-import { createHash, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { BlaxelHttpRequest, BlaxelHttpResponse } from '../web/context.js'
 import { readJsonBody, writeJson } from '../web/http.js'
 import { defaultBindingStorePath } from '../session-runtime/binding-store.js'
+import { PrivateJsonRecordStore } from './private-json-store.js'
 
 export interface DraftImage { mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }
 export interface SessionDraft { text: string; images: DraftImage[] }
@@ -27,17 +26,21 @@ export function validateDraft(value: unknown): SessionDraft {
 
 /** Host-owned drafts survive browser navigation and cloud host restarts. */
 export class DraftStore {
-  constructor(private readonly directory = join(dirname(defaultBindingStorePath()), 'blaxel-drafts')) {}
-  private path(id: string): string { return join(this.directory, createHash('sha256').update(id).digest('hex') + '.json') }
-  async get(id: string): Promise<SavedDraft | undefined> {
-    try {
-      const record = JSON.parse(await readFile(this.path(id), 'utf8')) as SavedDraft
-      return { revision: record.revision, draft: validateDraft(record.draft) }
-    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
+  private readonly files: PrivateJsonRecordStore
+
+  constructor(directory = join(dirname(defaultBindingStorePath()), 'blaxel-drafts')) {
+    this.files = new PrivateJsonRecordStore(directory)
   }
+
+  async get(id: string): Promise<SavedDraft | undefined> {
+    const record = await this.files.load<SavedDraft>(id)
+    if (record === undefined) return undefined
+    return { revision: record.revision, draft: validateDraft(record.draft) }
+  }
+
   async save(id: string, draft: SessionDraft): Promise<SavedDraft> {
     const record = { revision: randomUUID(), draft: validateDraft(draft) }
-    await writePrivateJson(this.path(id), record)
+    await this.files.save(id, record)
     return record
   }
 }
