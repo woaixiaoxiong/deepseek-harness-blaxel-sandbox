@@ -50,10 +50,12 @@ describe('move timing logs', () => {
     }) as typeof process.stderr.write
     try {
       logMoveTiming('snapshot', 612, { files: 6 })
+      logMoveTiming('npm_plugin', 0, { skipped: true, mode: 'reused' })
     } finally {
       process.stderr.write = original
     }
     expect(lines.join('')).toMatch(/dsh-blaxel move timing: snapshot=612ms/)
+    expect(lines.join('')).toMatch(/dsh-blaxel move timing: npm_plugin=0ms.*"skipped":true/)
     expect(lines.join('')).not.toMatch(/token|Bearer|BL_API/i)
   })
 })

@@ -10,8 +10,17 @@ import type { SandboxInstance } from '@blaxel/core'
 import type { CloudSeed } from '../cloud-guest.js'
 import { CLOUD_ROOT } from '../cloud-guest.js'
 import { resolveTarExecutable, tarSpawnEnv } from '../web/workspace-snapshot.js'
-import { timeMoveSegment } from '../shared/wall-clock.js'
+import { logMoveTiming, timeMoveSegment } from '../shared/wall-clock.js'
 import { MAX_TRANSFER_BYTES, requireTransferSize } from './attachments.js'
+import {
+  buildNpmCiCommand,
+  buildPluginInstallCommand,
+  buildRuntimeProbeCommand,
+  computeCiStamp,
+  computeRuntimeStamp,
+  parseRuntimeInstallMode,
+  type RuntimeInstallMode,
+} from './runtime-stamp.js'
 
 const execFileAsync = promisify(execFile)
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -78,41 +87,29 @@ export async function bootCloudHost(
   await sandbox.fs.write(`${CLOUD_ROOT}/npmrc`, '')
   // Same locked runtime as the local launcher: an unlocked install resolves DSH's
   // ^1.0.3 range to cordis-plugin-loader 1.0.4+, and the cloud host then exits at boot.
-  await sandbox.fs.write(`${CLOUD_ROOT}/runtime/package.json`, await readFile(join(packageRoot, 'runtime', 'package.json'), 'utf8'))
-  await sandbox.fs.write(`${CLOUD_ROOT}/runtime/package-lock.json`, await readFile(join(packageRoot, 'runtime', 'package-lock.json'), 'utf8'))
+  const manifestSource = await readFile(join(packageRoot, 'runtime', 'package.json'), 'utf8')
+  const lockfileSource = await readFile(join(packageRoot, 'runtime', 'package-lock.json'), 'utf8')
+  await sandbox.fs.write(`${CLOUD_ROOT}/runtime/package.json`, manifestSource)
+  await sandbox.fs.write(`${CLOUD_ROOT}/runtime/package-lock.json`, lockfileSource)
   await sandbox.fs.write(`${CLOUD_ROOT}/home/profiles/web/package.json`, JSON.stringify({ name: 'dsh-cloud-session', private: true, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } } }))
   await sandbox.fs.write(`${CLOUD_ROOT}/home/profiles/web/cordis.patch.yml`, (await readFile(join(packageRoot, 'cloud.patch.yml'), 'utf8'))
     .replaceAll('__DSH_PREVIEW_HOST__', new URL(origin).host)
     .replaceAll('__DSH_PLUGIN_ROOT__', `${CLOUD_ROOT}/runtime/node_modules/@blaxel/dsh-sandbox`))
   const npmFlags = `--ignore-scripts --userconfig=${CLOUD_ROOT}/npmrc --globalconfig=/dev/null --no-audit --no-fund --omit=dev`
-  // Hot reuse inside the same sandbox (retry cloud setup / re-seed): skip npm ci when the
-  // pinned DSH + plugin tree is already present. Cross-sandbox caches need a custom image or
-  // volume and are a Host gap on stock Blaxel ts-app.
-  const installCommand = [
-    `cd ${CLOUD_ROOT}/runtime`,
-    `if [ -d node_modules/@deepseek-ai/dsh ] && [ -d node_modules/@blaxel/dsh-sandbox ] `
-      + `&& [ "$(node -p "try{require('./node_modules/@deepseek-ai/dsh/package.json').version}catch(e){''}")" = "${DSH_VERSION}" ]; then`,
-    `  ln -sfn ${CLOUD_ROOT}/runtime/node_modules ${CLOUD_ROOT}/home/profiles/web/node_modules`,
-    '  printf reused',
-    'else',
-    `  npm ci ${npmFlags} && npm install ${npmFlags} ${CLOUD_ROOT}/plugin.tgz `
-      + `&& test "$(node -p "require('${CLOUD_ROOT}/runtime/node_modules/@deepseek-ai/dsh/package.json').version")" = ${DSH_VERSION} `
-      + `&& ln -sfn ${CLOUD_ROOT}/runtime/node_modules ${CLOUD_ROOT}/home/profiles/web/node_modules`,
-    '  printf installed',
-    'fi',
-  ].join('\n')
-  const npmTiming: Record<string, string | number | boolean> = { sandbox: seed.sandboxName, reused: false }
-  const install = await timeMoveSegment('npm_ci', async () => {
-    const result = await sandbox.process.exec({
-      name: `dsh-host-install-${attempt}`,
-      command: installCommand,
-      workingDir: CLOUD_ROOT,
-      waitForCompletion: true, timeout: 300,
-    })
-    npmTiming.reused = typeof result.stdout === 'string' && /\breused\b/.test(result.stdout)
-    return result
-  }, npmTiming)
-  if (install.exitCode !== 0) throw new Error('The pinned DeepSeek Harness cloud runtime could not be installed; your local conversation is intact')
+  const pluginVersion = (JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')) as { version: string }).version
+  const scriptOptions = {
+    cloudRoot: CLOUD_ROOT,
+    dshVersion: DSH_VERSION,
+    ciStamp: computeCiStamp(manifestSource, lockfileSource),
+    runtimeStamp: computeRuntimeStamp(manifestSource, lockfileSource, pluginVersion),
+    npmFlags,
+    pluginTarball: `${CLOUD_ROOT}/plugin.tgz`,
+  }
+  // Same-sandbox reuse (#5) deepened with lockfile/plugin stamps: skip full ci when the
+  // stamp matches; on a failed plugin step, retry runs plugin_only without redoing npm ci.
+  // Cross-sandbox node_modules / Volumes remain a Host gap on stock blaxel/ts-app (no self-cloud).
+  const mode = await installCloudRuntime(sandbox, seed.sandboxName, attempt, scriptOptions)
+  if (mode === undefined) throw new Error('The pinned DeepSeek Harness cloud runtime could not be installed; your local conversation is intact')
   await sandbox.process.exec({
     name: 'dsh-cloud-host',
     command: `node ${CLOUD_ROOT}/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --port 5173`,
@@ -126,6 +123,67 @@ export async function bootCloudHost(
     waitForCompletion: true, timeout: 70,
   }), { sandbox: seed.sandboxName })
   if (ready.exitCode !== 0) throw new Error('The cloud host did not start. Retry cloud setup; your conversation and sandbox files were retained')
+}
+
+type InstallScriptOptions = Parameters<typeof buildRuntimeProbeCommand>[0]
+
+/**
+ * Probe → optional `npm ci` → optional plugin install, with separate timing lines.
+ * Returns the resolved mode, or undefined when a required step fails.
+ */
+async function installCloudRuntime(
+  sandbox: SandboxInstance,
+  sandboxName: string,
+  attempt: string,
+  scriptOptions: InstallScriptOptions,
+): Promise<RuntimeInstallMode | undefined> {
+  const baseDetail: Record<string, string | number | boolean> = {
+    sandbox: sandboxName,
+    stamp: scriptOptions.runtimeStamp,
+    ciStamp: scriptOptions.ciStamp,
+  }
+  const probeStarted = Date.now()
+  const probe = await sandbox.process.exec({
+    name: `dsh-host-probe-${attempt}`,
+    command: buildRuntimeProbeCommand(scriptOptions),
+    workingDir: CLOUD_ROOT,
+    waitForCompletion: true,
+    timeout: 30,
+  })
+  const probeMs = Math.max(0, Date.now() - probeStarted)
+  if (probe.exitCode !== 0) return undefined
+  const mode = parseRuntimeInstallMode(typeof probe.stdout === 'string' ? probe.stdout : undefined) ?? 'needs_ci'
+
+  if (mode === 'reused') {
+    // Hot box / retry with matching stamps: probe already symlinked the profile tree.
+    logMoveTiming('npm_ci', probeMs, { ...baseDetail, mode: 'reused', reused: true })
+    logMoveTiming('npm_plugin', 0, { ...baseDetail, mode: 'reused', reused: true, skipped: true })
+    return 'reused'
+  }
+
+  if (mode === 'needs_ci') {
+    const ci = await timeMoveSegment('npm_ci', async () => await sandbox.process.exec({
+      name: `dsh-host-npm-ci-${attempt}`,
+      command: buildNpmCiCommand(scriptOptions),
+      workingDir: CLOUD_ROOT,
+      waitForCompletion: true,
+      timeout: 300,
+    }), { ...baseDetail, mode: 'needs_ci', reused: false, probeMs })
+    if (ci.exitCode !== 0) return undefined
+  } else {
+    // plugin_only: locked tree already stamped; retry after a failed plugin step skips full ci.
+    logMoveTiming('npm_ci', probeMs, { ...baseDetail, mode: 'plugin_only', reused: true, skipped: true })
+  }
+
+  const plugin = await timeMoveSegment('npm_plugin', async () => await sandbox.process.exec({
+    name: `dsh-host-npm-plugin-${attempt}`,
+    command: buildPluginInstallCommand(scriptOptions),
+    workingDir: CLOUD_ROOT,
+    waitForCompletion: true,
+    timeout: 300,
+  }), { ...baseDetail, mode, reused: mode === 'plugin_only' })
+  if (plugin.exitCode !== 0) return undefined
+  return mode
 }
 
 /** Private preview tokens are short-lived and stay out of persistent binding records. */

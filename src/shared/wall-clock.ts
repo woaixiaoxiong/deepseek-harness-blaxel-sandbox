@@ -4,6 +4,8 @@ export type MoveTimingSegment =
   | 'snapshot'
   | 'sandbox_ready'
   | 'npm_ci'
+  /** Plugin tarball install after a successful (or reused) locked `npm ci` tree. */
+  | 'npm_plugin'
   | 'dsh_web_listen'
   | 'dsh_web_health'
   | 'mode_cloud'
