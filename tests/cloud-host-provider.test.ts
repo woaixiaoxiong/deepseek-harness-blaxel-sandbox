@@ -6,7 +6,7 @@ import type { CloudBinding } from '../src/session-runtime/binding-store.js'
 
 const calls = vi.hoisted(() => ({
   boot: vi.fn(async () => undefined),
-  request: vi.fn(async (_sandbox: unknown, _token: string, command: string) => (
+  request: vi.fn(async (_sandbox: unknown, _token: string, command: string): Promise<Record<string, unknown>> => (
     command === 'open' ? { url: 'https://preview.example/session' } : { ok: true, command }
   )),
   wait: vi.fn(async () => undefined),
@@ -195,6 +195,10 @@ describe('CloudHostProvider', () => {
   it('freezes and releases through the same host handle', async () => {
     const { host, runtime, sandbox } = provider()
     const connected = host.connect('session-1', 'Reconnect the cloud session before returning it')
+    calls.request.mockResolvedValueOnce({
+      session: { meta: { id: 'session-1' }, events: [], inheritedEventCount: 0 },
+      related: [],
+    })
     await host.freeze(connected)
     await host.releaseFreeze(connected)
     expect(runtime.getSandbox).toHaveBeenCalledTimes(2)
@@ -202,6 +206,35 @@ describe('CloudHostProvider', () => {
       [sandbox, 'token-1', 'freeze'],
       [sandbox, 'token-1', 'release'],
     ])
+  })
+
+  it('pulls an explicit result feed and fails closed on hash or size', async () => {
+    const { host, sessions } = provider()
+    const connected = host.connect('session-1', 'missing')
+    const frozen = {
+      session: { meta: { id: 'session-1', cwd: '/workspace' }, events: [{ type: 'user/message', seq: 0 }], inheritedEventCount: 0 },
+      related: [],
+      continueTask: false,
+    }
+    calls.request.mockResolvedValue(frozen)
+    calls.reader.mockReturnValue({
+      read: async () => ({ available: true, divergence: { changed: 1, files: [], truncated: false, checkedAt: 't' } }),
+      patch: async () => ({ text: 'patch', truncated: false, commit: 'c', bytes: 5, checkedAt: 't' }),
+    })
+    const hash = createHash('sha256').update('patch').digest('hex')
+    const feed = await host.pullResults(connected, hash)
+    expect(feed.reviewHash).toBe(hash)
+    expect(feed.frozen.session.meta.id).toBe('session-1')
+    expect(feed.patch.text).toBe('patch')
+    expect(sessions.prepare).not.toHaveBeenCalled()
+    await expect(host.pullResults(connected, 'deadbeef')).rejects.toThrow('The sandbox changed after your review')
+    calls.reader.mockReturnValue({
+      read: async () => ({ available: true, divergence: { changed: 1, files: [], truncated: true, checkedAt: 't' } }),
+      patch: async () => ({ text: 'too-big', truncated: true, commit: 'c', bytes: 1, checkedAt: 't' }),
+    })
+    await expect(host.pullResults(connected, hash)).rejects.toThrow('The changes exceed the automatic 1 MiB patch limit')
+    calls.reader.mockReturnValue({ read: async () => ({ available: false, reason: 'baseline missing' }) })
+    await expect(host.pullResults(connected, hash)).rejects.toThrow('baseline missing')
   })
 
   it('deletes and records phase through the session runtime', async () => {

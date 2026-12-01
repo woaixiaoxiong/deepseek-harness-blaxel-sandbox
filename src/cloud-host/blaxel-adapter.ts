@@ -8,9 +8,11 @@ import {
   type BaselineRead,
   type BoundCloudHost,
   type CloudAgentSeed,
+  type CloudFrozenTranscript,
   type CloudHostProvider,
   type CloudHostReport,
   type CloudHostState,
+  type CloudResultFeed,
   type CloudSessionHandle,
   type PreparedCloudHost,
 } from './provider.js'
@@ -165,8 +167,18 @@ export class BlaxelCloudHostProvider implements CloudHostProvider {
     return { available: true, divergence: report.divergence, patch: await reader.patch() }
   }
 
-  async freeze(host: CloudSessionHandle): Promise<Record<string, unknown>> {
-    return await cloudRequest(await this.sandbox(host), this.controlToken(host), 'freeze')
+  async freeze(host: CloudSessionHandle): Promise<CloudFrozenTranscript> {
+    return parseFrozenTranscript(await cloudRequest(await this.sandbox(host), this.controlToken(host), 'freeze'))
+  }
+
+  async pullResults(host: CloudSessionHandle, reviewHash: string): Promise<CloudResultFeed> {
+    const frozen = await this.freeze(host)
+    const read = await this.readBaseline(host)
+    if (!read.available) throw new Error(read.reason)
+    if (read.patch.truncated) throw new Error('The changes exceed the automatic 1 MiB patch limit')
+    const hash = createHash('sha256').update(read.patch.text).digest('hex')
+    if (hash !== reviewHash) throw new Error('The sandbox changed after your review. Review the latest changes before applying them.')
+    return { frozen, divergence: read.divergence, patch: read.patch, reviewHash: hash }
   }
 
   async releaseFreeze(host: CloudSessionHandle): Promise<void> {
@@ -203,6 +215,19 @@ export class BlaxelCloudHostProvider implements CloudHostProvider {
 
   private async sandbox(host: CloudSessionHandle) {
     return await this.connected(host).runtime.getSandbox()
+  }
+}
+
+function parseFrozenTranscript(value: Record<string, unknown>): CloudFrozenTranscript {
+  if (typeof value.session !== 'object' || value.session === null) throw new Error('The cloud checkpoint is missing its session')
+  const related = value.related === undefined ? [] : value.related
+  if (!Array.isArray(related)) throw new Error('The cloud checkpoint related list is invalid')
+  return {
+    session: value.session as CloudFrozenTranscript['session'],
+    related: related as CloudFrozenTranscript['related'],
+    ...(value.images === undefined ? {} : { images: value.images as CloudFrozenTranscript['images'] }),
+    ...(value.draft === undefined ? {} : { draft: value.draft as CloudFrozenTranscript['draft'] }),
+    ...(value.continueTask === true ? { continueTask: true } : {}),
   }
 }
 

@@ -1,5 +1,8 @@
-import type { CloudBinding, PersistedSandboxBinding } from '../session-runtime/binding-store.js'
+import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
+import type { TransferImage } from '../cloud/attachments.js'
+import type { SavedDraft } from '../cloud/draft.js'
 import type { CloudSeed } from '../cloud-guest.js'
+import type { CloudBinding, PersistedSandboxBinding } from '../session-runtime/binding-store.js'
 import type { DivergencePatch, DivergenceSummary } from '../web/divergence.js'
 import type { LaunchProgress } from '../web/launch-progress.js'
 import type { SnapshotMeta } from '../web/workspace-snapshot.js'
@@ -93,6 +96,26 @@ export interface CloudHostReport {
   progress?: LaunchProgress
 }
 
+/**
+ * Explicit pull of a frozen remote transcript. This is the M4 result feed —
+ * not a background sync channel.
+ */
+export interface CloudFrozenTranscript {
+  session: SessionInspection
+  related: SessionInspection[]
+  images?: TransferImage[]
+  draft?: SavedDraft
+  continueTask?: boolean
+}
+
+/** One explicit Move-back result package. Hash must match the reviewed patch. */
+export interface CloudResultFeed {
+  frozen: CloudFrozenTranscript
+  divergence: DivergenceSummary
+  patch: DivergencePatch
+  reviewHash: string
+}
+
 export interface CloudHostProvider {
   /** Create a remote DSH host and snapshot the current worktree onto it. One launch at a time. */
   createHost(cwd: string): Promise<PreparedCloudHost>
@@ -143,7 +166,14 @@ export interface CloudHostProvider {
   readBaseline(host: CloudSessionHandle): Promise<BaselineRead>
 
   /** Checkpoint the remote conversation before write-back. */
-  freeze(host: CloudSessionHandle): Promise<Record<string, unknown>>
+  freeze(host: CloudSessionHandle): Promise<CloudFrozenTranscript>
+
+  /**
+   * Explicit result pull for Move back: freeze + baseline + hash check.
+   * Fails closed when the patch is truncated or the hash no longer matches.
+   * Does not write local files and does not tear down the host.
+   */
+  pullResults(host: CloudSessionHandle, reviewHash: string): Promise<CloudResultFeed>
 
   /** Undo a freeze when local write-back did not apply. */
   releaseFreeze(host: CloudSessionHandle): Promise<void>

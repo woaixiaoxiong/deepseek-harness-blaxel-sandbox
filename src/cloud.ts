@@ -1,9 +1,4 @@
-import { readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { defaultBindingStorePath } from './session-runtime/binding-store.js'
-import { writePrivateJson } from './cloud/private-json.js'
-import { DraftStore } from './cloud/draft.js'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -12,12 +7,20 @@ import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import type { BlaxelWebContext } from './web/context.js'
 import type { CloudBinding } from './session-runtime/binding-store.js'
 import { cloudModel } from './cloud/model.js'
-import { cloudHostProvider, type CloudSessionHandle, type PreparedCloudHost } from './cloud-host/index.js'
+import {
+  cloudHostProvider,
+  cloudResultReceiptStore,
+  migrateFrozenTranscriptRoots,
+  type CloudReturnReceipt,
+  type CloudSessionHandle,
+  type PreparedCloudHost,
+} from './cloud-host/index.js'
+import { DraftStore } from './cloud/draft.js'
 import { importSessionTail, localPermissions, sessionPrefixHash, validateSessionTransfer, withLocalPermissions } from './cloud/session-transfer.js'
 import { enrichConflictDetails, isSandboxConflictError, type ConflictResolution } from './web/conflict.js'
 import { applySandboxPatch } from './web/local-sync.js'
 import type { CloudExecutionOwner } from './cloud-gateway.js'
-import { requireTransferSize, exportImages, importImages, type TransferImage } from './cloud/attachments.js'
+import { requireTransferSize, exportImages, importImages } from './cloud/attachments.js'
 import { relatedSessions, relocateSession, validateRelated } from './cloud/related-sessions.js'
 import { CLOUD_PREPARING_TIMEOUT_MS, preparingStuckMessage } from './runtime/sandbox-ready.js'
 import { elapsedMs, logMoveTiming } from './shared/wall-clock.js'
@@ -215,11 +218,11 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
     return await this.host().review(sessionId)
   }
 
-  private receiptPath(sessionId: string): string {
-    return join(dirname(defaultBindingStorePath()), 'blaxel-returns', createHash('sha256').update(sessionId).digest('hex') + '.json')
+  private receipts() {
+    return cloudResultReceiptStore()
   }
 
-  private async finishReturn(sessionId: string, receipt: { sandboxName: string; result: Record<string, unknown>; continuation?: ReturnType<typeof createUserMessage> }): Promise<Record<string, unknown>> {
+  private async finishReturn(sessionId: string, receipt: CloudReturnReceipt): Promise<Record<string, unknown>> {
     await this.host().deleteHost(sessionId)
     this.release(sessionId)
     if (receipt.continuation !== undefined) {
@@ -238,28 +241,28 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
     resolutions?: ConflictResolution[],
   ): Promise<Record<string, unknown>> {
     if (this.returning.has(sessionId)) throw new Error('This session is already moving back to local')
-    const binding = this.host().binding(sessionId)
-    try {
-      const receipt = JSON.parse(await readFile(this.receiptPath(sessionId), 'utf8')) as { sandboxName: string; result: Record<string, unknown>; continuation?: ReturnType<typeof createUserMessage> }
-      if (binding === undefined || binding.sandboxName === receipt.sandboxName) {
-        if (this.returning.has(sessionId)) throw new Error('This session is already moving back to local')
-        this.returning.add(sessionId)
-        try { return await this.finishReturn(sessionId, receipt) } finally { this.returning.delete(sessionId) }
-      }
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    const host = this.host()
+    const binding = host.binding(sessionId)
+    const prior = await this.receipts().load(sessionId)
+    if (prior !== undefined && (binding === undefined || binding.sandboxName === prior.sandboxName)) {
+      if (this.returning.has(sessionId)) throw new Error('This session is already moving back to local')
+      this.returning.add(sessionId)
+      try { return await this.finishReturn(sessionId, prior) } finally { this.returning.delete(sessionId) }
+    }
     if (!binding?.cloud) throw new Error('Reconnect the cloud session before returning it')
     if (this.returning.has(sessionId)) throw new Error('This session is already moving back to local')
     this.returning.add(sessionId)
-    const host = this.host()
     let connected: CloudSessionHandle | undefined
     let applied = false
     let frozenSuccessfully = false
     try {
       connected = host.connect(sessionId, 'Reconnect the cloud session before returning it')
-      const frozen = await host.freeze(connected)
+      // M4: explicit result pull (freeze + baseline + reviewHash). No implicit sync.
+      const feed = await host.pullResults(connected, reviewHash)
       frozenSuccessfully = true
-      const remoteTranscript = validateSessionTransfer(frozen.session, sessionId)
-      const related = validateRelated(sessionId, frozen.related)
+      const migrated = migrateFrozenTranscriptRoots(feed.frozen, binding.workspaceRoot, binding.sourceRoot)
+      const remoteTranscript = validateSessionTransfer(migrated.session, sessionId)
+      const related = validateRelated(sessionId, migrated.related)
       const agent = this.ctx.agents.get(SessionId(sessionId))
       if (agent !== undefined) this.hold(agent)
       const local = agent === undefined ? validateSessionTransfer(await this.ctx.sessionPersistence.inspect(SessionId(sessionId)), sessionId) : inspect(agent.session)
@@ -285,19 +288,15 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
           || sessionPrefixHash(child.events, localChild.events.length) !== sessionPrefixHash(localChild.events))) {
           throw new Error('A local child conversation changed after handoff; both copies were preserved')
         }
-        childImports.push({ remote: relocateSession(child, binding.workspaceRoot, binding.sourceRoot), local: localChild })
+        childImports.push({ remote: child, local: localChild })
       }
       if ([...checkpoints.keys()].some(id => !related.some(child => child.meta.id === id))) throw new Error('A child conversation is missing from the cloud transfer')
-      const report = await host.readBaseline(connected)
-      if (!report.available) throw new Error(report.reason)
-      const patch = report.patch
-      if (createHash('sha256').update(patch.text).digest('hex') !== reviewHash) throw new Error('The sandbox changed after your review. Review the latest changes before applying them.')
       host.updateBinding(sessionId, { ...binding.cloud, phase: 'returning' })
-      await importImages(this.ctx.attachments, [transcript, ...related], frozen.images as TransferImage[] | undefined)
+      await importImages(this.ctx.attachments, [transcript, ...related], migrated.images)
       const readRemote = async (relativePath: string): Promise<string | undefined> =>
         await host.readWorkspaceText(connected!, relativePath)
       try {
-        await applySandboxPatch(binding.sourceRoot, patch, {
+        await applySandboxPatch(binding.sourceRoot, feed.patch, {
           ...(resolutions === undefined ? {} : { resolutions }),
           readRemote,
         })
@@ -333,10 +332,13 @@ export default class BlaxelCloudHandoff extends Service implements CloudExecutio
         const summaries = await this.ctx.sessionController.list({}, new AbortController().signal)
         for (const summary of summaries.items) if (imported.has(SessionId(summary.sessionId))) this.ctx.emit('api-session/added', summary)
       }
-      if (frozen.draft !== undefined) await this.drafts.save(sessionId, (frozen.draft as import('./cloud/draft.js').SavedDraft).draft)
-      const receipt = { sandboxName: binding.sandboxName, result: { divergence: report.divergence, repoRoot: binding.sourceRoot, importedEvents },
-        ...(frozen.continueTask === true ? { continuation: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue the task that was in progress before this session returned from Blaxel. Your conversation and reviewed project changes are back on this computer. Complete the remaining work and verify it.' }] }) } : {}) }
-      await writePrivateJson(this.receiptPath(sessionId), receipt)
+      if (migrated.draft !== undefined) await this.drafts.save(sessionId, migrated.draft.draft)
+      const receipt: CloudReturnReceipt = {
+        sandboxName: binding.sandboxName,
+        result: { divergence: feed.divergence, repoRoot: binding.sourceRoot, importedEvents },
+        ...(migrated.continueTask === true ? { continuation: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue the task that was in progress before this session returned from Blaxel. Your conversation and reviewed project changes are back on this computer. Complete the remaining work and verify it.' }] }) } : {}),
+      }
+      await this.receipts().save(sessionId, receipt)
       return await this.finishReturn(sessionId, receipt)
     } catch (error) {
       if (!applied && frozenSuccessfully && connected !== undefined) {
