@@ -53,11 +53,49 @@ export class SandboxGoneError extends Error {
   constructor() { super(SANDBOX_GONE) }
 }
 
-/** Platform answers that mean the sandbox is gone rather than busy or slow. */
-export function sandboxIsGone(error: unknown): boolean {
+/** Nested Blaxel platform / control-plane error payloads. */
+function blaxelErrorFields(error: unknown): { code?: unknown; status?: unknown; text: string } {
   const candidate = typeof error === 'object' && error !== null ? error as Record<string, unknown> : undefined
-  const text = error instanceof Error ? error.message : typeof candidate?.message === 'string' ? candidate.message : String(error)
-  return candidate?.code === 404 || /status 404|not found|terminated|deleting/i.test(text)
+  const nested = typeof candidate?.error === 'object' && candidate.error !== null
+    ? candidate.error as Record<string, unknown>
+    : undefined
+  const data = typeof candidate?.data === 'object' && candidate.data !== null
+    ? candidate.data as Record<string, unknown>
+    : undefined
+  const dataError = typeof data?.error === 'object' && data.error !== null
+    ? data.error as Record<string, unknown>
+    : undefined
+  const code = candidate?.code ?? nested?.code ?? data?.code ?? dataError?.code
+  const status = candidate?.status ?? candidate?.status_code ?? nested?.status ?? data?.status ?? dataError?.status
+  const text = error instanceof Error
+    ? error.message
+    : typeof candidate?.message === 'string'
+      ? candidate.message
+      : typeof nested?.message === 'string'
+        ? nested.message
+        : typeof candidate?.error === 'string'
+          ? candidate.error
+          : String(error)
+  return { code, status, text }
+}
+
+/**
+ * Platform answers that mean the sandbox is gone rather than busy or slow.
+ * Includes Blaxel gateway codes such as WORKLOAD_NOT_FOUND / WORKLOAD_UNAVAILABLE
+ * (HTTP 404 after an external delete or TTL expiry), not only numeric `code: 404`.
+ */
+export function sandboxIsGone(error: unknown): boolean {
+  if (error instanceof SandboxGoneError) return true
+  const { code, status, text } = blaxelErrorFields(error)
+  if (
+    code === 'WORKLOAD_NOT_FOUND'
+    || code === 'WORKLOAD_UNAVAILABLE'
+    || code === 'SANDBOX_DELETED'
+    || code === 404
+    || code === '404'
+  ) return true
+  if (status === 404 || status === '404') return true
+  return /status 404|WORKLOAD_NOT_FOUND|WORKLOAD_UNAVAILABLE|SANDBOX_DELETED|not found|terminated|deleting/i.test(text)
 }
 
 /** Point-in-time sandbox facts recorded when the instance was created or last read. */

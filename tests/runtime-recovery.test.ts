@@ -74,6 +74,13 @@ describe('sandbox runtime recovery', () => {
       missing: true,
       message: 'The sandbox no longer exists.',
     })
+    expect(sandboxRecoveryError({
+      status: 404,
+      error: { code: 'WORKLOAD_UNAVAILABLE', message: 'no healthy replica', status: 404 },
+    }, 'dsh-private-id')).toEqual({
+      missing: true,
+      message: 'The sandbox no longer exists.',
+    })
   })
 
   it('refreshes the bound workspace credentials before deleting an active sandbox', async () => {
