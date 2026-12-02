@@ -45,6 +45,35 @@ function safeDetail(parts: TimingDetail): TimingDetail {
   return parts
 }
 
+/** Auxiliaries that share llm/stream but must not inflate conversation llm wall-clock. */
+const AUXILIARY_LLM_PURPOSES = new Set<NonNullable<GenerateOptions['purpose']>>([
+  'compaction',
+  'session-title',
+])
+
+/**
+ * Decide whether an `llm/stream` request should contribute to agent llm timing.
+ *
+ * Real agent-loop conversation requests are normally marked via
+ * {@link isAgentLoopRequest} (process-local WeakSet) and leave `purpose` unset.
+ * Field scrapes saw `turn_llm=0` / `llmCalls=0` while tools still rolled up —
+ * WeakSet identity is easy to lose (duplicate `dsh-llm` copies, cloned
+ * envelopes), so an open `agent/pre-step` turn for the same `sessionId` is an
+ * equally strong conversation signal. Compaction / session-title stay out.
+ */
+export function shouldTimeAgentLlm(
+  options: GenerateOptions,
+  openTurn: ReadonlyMap<string, number>,
+  includeAgent: (agentId: string) => boolean = () => true,
+): boolean {
+  if (options.purpose !== undefined && AUXILIARY_LLM_PURPOSES.has(options.purpose)) return false
+  const sessionId = typeof options.sessionId === 'string' ? options.sessionId : undefined
+  if (sessionId !== undefined && !includeAgent(sessionId)) return false
+  if (isAgentLoopRequest(options)) return true
+  // Fallback when the loop mark is missing but this session has an open turn.
+  return sessionId !== undefined && openTurn.has(sessionId)
+}
+
 async function* timedStream(
   stream: AsyncIterable<StreamChunk>,
   onDone: (ms: number) => void,
@@ -93,10 +122,8 @@ export function installAgentTimingHooks(ctx: Context, options: AgentTimingHookOp
   })
 
   const disposeLlm = ctx.on('llm/stream', (options: GenerateOptions, next: () => AsyncIterable<StreamChunk>) => {
-    // Only agent-loop conversation calls; skip compaction / title / hand-built one-shots.
-    if (!isAgentLoopRequest(options) || options.purpose !== undefined) return next()
+    if (!shouldTimeAgentLlm(options, openTurn, includeAgent)) return next()
     const sessionId = typeof options.sessionId === 'string' ? options.sessionId : undefined
-    if (sessionId !== undefined && !includeAgent(sessionId)) return next()
     const turn = sessionId === undefined ? undefined : openTurn.get(sessionId)
     return timedStream(next(), (ms) => {
       const detail = safeDetail({
