@@ -5,6 +5,7 @@
 ### Measurement (llm vs tools)
 
 - Session / cloud-host paths install reusable Cordis hooks that scrape **`dsh-blaxel agent timing:`** lines for `llm` / `tools` (plus turn rollups `turn_llm` / `turn_tools` / `turn_total`), alongside existing Move `dsh-blaxel move timing:` segments. No Blaxel SDK in the hook path.
+- Agent llm timing no longer depends solely on the process-local `isAgentLoopRequest` WeakSet: an open `agent/pre-step` turn for the same `sessionId` also counts, while `purpose` `compaction` / `session-title` stay excluded (fixes field scrapes of `turn_llm=0` / `llmCalls=0`).
 - Offline helper: `node scripts/measure-timing-template.mjs templates|summarize` for flash / TTL-gone / large-sample templates without calling Blaxel.
 
 ### M5 session migrate / M6 async persist
