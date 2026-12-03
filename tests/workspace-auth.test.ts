@@ -21,6 +21,10 @@ vi.mock('@blaxel/core', () => ({
   getWorkspace: vi.fn().mockResolvedValue({ error: 'offline' }),
   listSandboxHubDefinitions: vi.fn().mockResolvedValue({ error: 'offline' }),
   listSandboxes: vi.fn().mockResolvedValue({ error: 'offline' }),
+  ImageInstance: {
+    list: vi.fn(async () => ({ autoPagingToArray: async () => [] })),
+    listTags: vi.fn(async () => ({ autoPagingToArray: async () => [] })),
+  },
 }))
 
 import { BlaxelSettingsManager } from '../src/blaxel-settings.js'

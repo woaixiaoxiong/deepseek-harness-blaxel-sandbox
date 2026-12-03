@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { getConfiguration, getWorkspace, listSandboxHubDefinitions, listSandboxes, settings as sdkSettings } from '@blaxel/core'
 import './shared/integration-user-agent.js'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
+import { listWorkspaceSandboxImages, mergeSandboxImageChoices } from './workspace-images.js'
 
 const runFile = promisify(execFile)
 const DEFAULT_IMAGE = 'blaxel/ts-app:latest'
@@ -518,7 +519,7 @@ export class BlaxelSettingsManager {
       const account = typeof accountValue === 'object' && accountValue !== null ? accountValue as AccountSummary : {}
       const plan = typeof account.spec?.subscription?.plan === 'string' ? account.spec.subscription.plan : undefined
       const tier = typeof account.spec?.subscription?.tier === 'string' ? account.spec.subscription.tier : undefined
-      const images: BlaxelChoice[] = (hub.data ?? [])
+      const hubImages: BlaxelChoice[] = (hub.data ?? [])
         .filter(item => item.hidden !== true && item.coming_soon !== true && item.enterprise !== true && typeof item.image === 'string' && item.image !== '' && (typeof item.memory !== 'number' || item.memory <= maxMemory))
         .map(item => ({
           value: item.image as string,
@@ -527,7 +528,7 @@ export class BlaxelSettingsManager {
           ...(typeof item.memory === 'number' ? { recommendedMemory: item.memory } : {}),
         }))
         .sort((a, b) => a.label.localeCompare(b.label))
-      if (!images.some(item => item.value === defaults.image)) images.unshift({ value: defaults.image, label: `${defaults.image} (unavailable)`, available: false })
+      const images = mergeSandboxImageChoices(hubImages, await listWorkspaceSandboxImages(), defaults.image)
       const regions: BlaxelChoice[] = (configuration.data?.regions ?? [])
         .filter(item => (item as { allowed?: unknown }).allowed === true && typeof item.name === 'string' && item.name !== '')
         .map(item => ({

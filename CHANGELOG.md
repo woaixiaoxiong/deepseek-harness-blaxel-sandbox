@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Settings sandbox images
+
+- Settings → Advanced → Sandbox image lists official Hub presets **and** this workspace's custom sandbox images (`ImageInstance.list` / `bl get images`). Missing `:latest` uses the newest tag. A saved custom image stays selectable (not greyed unavailable) and **Save defaults** accepts it.
+
 ### Measurement (llm vs tools)
 
 - Session / cloud-host paths install reusable Cordis hooks that scrape **`dsh-blaxel agent timing:`** lines for `llm` / `tools` (plus turn rollups `turn_llm` / `turn_tools` / `turn_total`), alongside existing Move `dsh-blaxel move timing:` segments. No Blaxel SDK in the hook path.

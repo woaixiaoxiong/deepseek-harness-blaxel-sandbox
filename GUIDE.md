@@ -77,9 +77,9 @@ Both capabilities stay on the DSH host. The settings panel reports Up to date or
 
 ## Choose sandbox defaults
 
-Settings loads choices from the active Blaxel workspace. Only images, memory sizes, regions, and maximum lifetimes available to that account are selectable.
+Settings loads choices from the active Blaxel workspace. Only images, memory sizes, regions, and maximum lifetimes available to that account are selectable. Sandbox image lists official Hub presets together with this workspace's custom sandbox images (`bl get images`). A custom image without `:latest` uses its newest tag; saved custom images stay selectable and can be saved as the default.
 
-Memory is shown directly. Expand **Advanced settings** to change the sandbox image, region, or maximum lifetime. The tested default remains TypeScript App; Base Image is a separate image choice.
+Memory is shown directly. Expand **Advanced settings** to change the sandbox image, region, or maximum lifetime. The tested default remains TypeScript App; Base Image is a separate image choice. Workspace images such as `sandbox/dsh-guobiao` appear in the same dropdown.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
