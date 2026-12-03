@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { effectiveCloudSandboxView } from '../blaxel-settings.js'
 import { bootCloudHost, cloudRequest, waitForCloudHost } from '../cloud/bootstrap.js'
 import type { CloudBinding, PersistedSandboxBinding } from '../session-runtime/binding-store.js'
 import { BlaxelSessionRuntime } from '../session-runtime/service.js'
@@ -103,8 +104,20 @@ export class BlaxelCloudHostProvider implements CloudHostProvider {
 
   async bootAgent(host: CloudSessionHandle, seed: CloudAgentSeed, settings: Record<string, unknown>, env: Record<string, string>): Promise<void> {
     const defaults = await this.sessions.defaults()
-    await bootCloudHost(await this.sandbox(host), seed, settings, env, {
-      keepAlive: defaults.keepAlive !== false,
+    let facts: { image?: string; memory?: number; region?: string; ttl?: string } = {}
+    try {
+      const runtime = this.connected(host).runtime as { sandboxFacts?: () => Promise<typeof facts> }
+      if (typeof runtime.sandboxFacts === 'function') facts = await runtime.sandboxFacts()
+    } catch { /* fall back to local defaults */ }
+    const sandbox = effectiveCloudSandboxView({
+      image: facts.image ?? defaults.image,
+      memory: facts.memory ?? defaults.memory,
+      ...(facts.region === undefined ? (defaults.region === undefined ? {} : { region: defaults.region }) : { region: facts.region }),
+      ttl: facts.ttl ?? defaults.ttl,
+      keepAlive: defaults.keepAlive,
+    })
+    await bootCloudHost(await this.sandbox(host), { ...seed, sandbox }, settings, env, {
+      keepAlive: sandbox.keepAlive,
     })
   }
 

@@ -72,7 +72,7 @@ describe('launch step list', () => {
             images: [{ value: 'blaxel/node:latest', label: 'Node' }],
             memory: [4096],
             regions: [{ value: '', label: 'Automatic' }],
-            idleDeletion: [{ value: '', label: 'Platform default' }],
+            idleDeletion: [{ value: '', label: '1 hour' }],
             verified: false,
           },
           capabilities: {

@@ -13,12 +13,14 @@ const runFile = promisify(execFile)
 const DEFAULT_IMAGE = 'blaxel/ts-app:latest'
 const DEFAULT_MEMORY = 4096
 const WORKSPACE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const MEMORY_CHOICES = [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072]
+/** Save and the Settings dropdown both start here; Blaxel Hub still lists 128/256 but those sizes fail validation. */
+export const MIN_SANDBOX_MEMORY = 512
+export const MEMORY_CHOICES = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072]
 /** Cloud sessions fall back to 1h when unset — shorter than the old 24h to reduce active-slot occupancy. */
 export const DEFAULT_CLOUD_TTL = '1h'
 
 const TTL_CHOICES = [
-  { value: '', label: 'Platform default' },
+  { value: '', label: '1 hour' },
   { value: '30m', label: '30 minutes' },
   { value: '1h', label: '1 hour (recommended)' },
   { value: '4h', label: '4 hours' },
@@ -162,7 +164,7 @@ export function validateSandboxDefaults(value: unknown): SandboxDefaults {
   const input = value as Record<string, unknown>
   const image = optionalText(input.image, 'sandbox image', 256)
   if (image === undefined || /\s/.test(image)) throw new Error('Use a valid sandbox image')
-  if (typeof input.memory !== 'number' || !Number.isInteger(input.memory) || input.memory < 512 || input.memory > 131072) {
+  if (typeof input.memory !== 'number' || !Number.isInteger(input.memory) || input.memory < MIN_SANDBOX_MEMORY || input.memory > 131072) {
     throw new Error('Memory must be a whole number from 512 to 131072 MB')
   }
   const region = optionalText(input.region, 'region', 64)
@@ -179,6 +181,23 @@ export function validateSandboxDefaults(value: unknown): SandboxDefaults {
     ...(region === undefined ? {} : { region }),
     ...(ttl === undefined ? {} : { ttl }),
     ...(keepAlive === undefined ? {} : { keepAlive }),
+  }
+}
+
+/** Effective values a cloud sandbox uses: empty TTL is 1h, keepAlive defaults on. */
+export function effectiveCloudSandboxView(defaults: SandboxDefaults): {
+  image: string
+  memory: number
+  region?: string
+  ttl: string
+  keepAlive: boolean
+} {
+  return {
+    image: defaults.image,
+    memory: defaults.memory,
+    ...(defaults.region === undefined || defaults.region === '' ? {} : { region: defaults.region }),
+    ttl: defaults.ttl ?? DEFAULT_CLOUD_TTL,
+    keepAlive: defaults.keepAlive !== false,
   }
 }
 
@@ -515,7 +534,6 @@ export class BlaxelSettingsManager {
       const maxMemory = quota('memory')
       if (maxMemory === undefined || maxMemory < 128) throw new Error('Blaxel did not return a usable sandbox memory quota')
       const maxTtlDays = quota('sandbox_ttl')
-      const enforcedTtl = quota('sandbox_enforced_ttl') === 1
       const account = typeof accountValue === 'object' && accountValue !== null ? accountValue as AccountSummary : {}
       const plan = typeof account.spec?.subscription?.plan === 'string' ? account.spec.subscription.plan : undefined
       const tier = typeof account.spec?.subscription?.tier === 'string' ? account.spec.subscription.tier : undefined
@@ -537,12 +555,11 @@ export class BlaxelSettingsManager {
         }))
         .sort((a, b) => a.label.localeCompare(b.label))
       if (defaults.region !== undefined && !regions.some(item => item.value === defaults.region)) regions.unshift({ value: defaults.region, label: `${defaults.region} (unavailable)`, available: false })
-      const memory = MEMORY_CHOICES.filter(value => value <= maxMemory)
-      if (defaults.memory <= maxMemory && !memory.includes(defaults.memory)) memory.push(defaults.memory)
+      const memory = MEMORY_CHOICES.filter(value => value >= MIN_SANDBOX_MEMORY && value <= maxMemory)
+      if (defaults.memory >= MIN_SANDBOX_MEMORY && defaults.memory <= maxMemory && !memory.includes(defaults.memory)) memory.push(defaults.memory)
       memory.sort((a, b) => a - b)
       const idleDeletion: BlaxelChoice[] = TTL_CHOICES
         .filter(item => item.value === '' || maxTtlDays === undefined || maxTtlDays < 0 || durationDays(item.value) <= maxTtlDays)
-        .map(item => item.value === '' ? { ...item, label: enforcedTtl && maxTtlDays !== undefined ? `Platform default (${String(maxTtlDays)} days)` : 'No maximum' } : item)
       if (defaults.ttl !== undefined && !idleDeletion.some(item => item.value === defaults.ttl)) idleDeletion.unshift({ value: defaults.ttl, label: `${defaults.ttl} (unavailable)`, available: false })
       const value: BlaxelSettingsChoices = {
         images,

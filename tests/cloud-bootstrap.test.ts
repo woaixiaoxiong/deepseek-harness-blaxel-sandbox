@@ -159,6 +159,31 @@ describe('cloud host bootstrap', () => {
     expect(lines.join('')).toMatch(/npm_plugin=\d+ms.*"mode":"plugin_only"/)
   })
 
+  it('writes sandbox-view.json on every boot including hot reuse', async () => {
+    const steps: Step[] = []
+    const preview = { spec: { url: 'https://dsh-session.preview.example' }, tokens: { create: async () => ({ value: 'browser-token' }) } }
+    const sandbox = {
+      previews: { createIfNotExists: async () => preview },
+      fs: {
+        write: async (path: string, content: string) => { steps.push({ kind: 'write', path, content }) },
+        writeBinary: async (path: string) => { steps.push({ kind: 'write', path, content: '<binary>' }) },
+      },
+      process: {
+        exec: async ({ name }: { name: string }) => {
+          steps.push({ kind: 'exec', name, command: '' })
+          if (name.startsWith('dsh-host-directories-')) return { exitCode: 0, stdout: 'seeded' }
+          if (name.startsWith('dsh-host-probe-')) return { exitCode: 0, stdout: 'reused' }
+          return { exitCode: 0, stdout: '' }
+        },
+      },
+    }
+    const view = { image: 'sandbox/dsh-guobiao:1', memory: 4096, region: 'us-pdx-1', ttl: '30m', keepAlive: false }
+    await bootCloudHost(sandbox as never, { sandboxName: 'sbx-view', workspace: 'ws', session: { meta: { cwd: '/workspace' } }, sandbox: view } as never, {}, {}, { archive: async () => Buffer.from('plugin') })
+    const written = steps.find(step => step.kind === 'write' && step.path === `${CLOUD_ROOT}/sandbox-view.json`)
+    expect(written?.kind === 'write' ? written.content : undefined).toBe(JSON.stringify(view))
+    expect(steps.some(step => step.kind === 'write' && step.path === `${CLOUD_ROOT}/seed.json`)).toBe(false)
+  })
+
   it('pins every overridden Cordis package to the version the lockfile resolves', async () => {
     const manifest = JSON.parse(await readFile(resolve('runtime/package.json'), 'utf8')) as { overrides: Record<string, string> }
     const lock = JSON.parse(await readFile(resolve('runtime/package-lock.json'), 'utf8')) as { packages: Record<string, { version?: string }> }

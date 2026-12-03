@@ -59,7 +59,7 @@ const fallbackChoices: BlaxelSettingsStatus['choices'] = {
   images: [{ value: 'blaxel/ts-app:latest', label: 'TypeScript App' }],
   memory: [1024, 2048, 4096, 8192, 16384, 32768],
   regions: [{ value: '', label: 'Automatic' }],
-  idleDeletion: [{ value: '', label: 'Platform default' }],
+  idleDeletion: [{ value: '', label: '1 hour' }],
   verified: false,
 }
 const input: CSSProperties = {

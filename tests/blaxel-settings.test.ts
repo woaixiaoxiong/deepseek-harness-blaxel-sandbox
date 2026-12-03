@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BlaxelSettingsManager, validateSandboxDefaults, validateWorkspace } from '../src/blaxel-settings.js'
+import { BlaxelSettingsManager, DEFAULT_CLOUD_TTL, MEMORY_CHOICES, MIN_SANDBOX_MEMORY, effectiveCloudSandboxView, validateSandboxDefaults, validateWorkspace } from '../src/blaxel-settings.js'
 
 const authNames = ['BL_API_KEY', 'BL_CLIENT_CREDENTIALS', 'BL_WORKSPACE', 'BL_CLOUD', 'BL_GENERATION', 'BL_ENV'] as const
 let directory = ''
@@ -102,8 +102,30 @@ describe('Blaxel settings', () => {
     expect(() => validateWorkspace('../other')).toThrow('workspace name')
     expect(() => validateSandboxDefaults({ image: 'bad image', memory: 4096 })).toThrow('sandbox image')
     expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 12 })).toThrow('Memory')
+    expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 128 })).toThrow('Memory')
+    expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 256 })).toThrow('Memory')
     expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 4096, ttl: 'forever' })).toThrow('Idle deletion')
     expect(() => validateSandboxDefaults({ image: 'blaxel/node:latest', memory: 4096, keepAlive: 'yes' as never })).toThrow('keepAlive')
+  })
+
+  it('lists memory from 512 MB and treats an empty cloud TTL as 1 hour', () => {
+    expect(MIN_SANDBOX_MEMORY).toBe(512)
+    expect(MEMORY_CHOICES[0]).toBe(512)
+    expect(MEMORY_CHOICES).not.toContain(128)
+    expect(MEMORY_CHOICES).not.toContain(256)
+    expect(effectiveCloudSandboxView({ image: 'blaxel/ts-app:latest', memory: 4096 })).toEqual({
+      image: 'blaxel/ts-app:latest',
+      memory: 4096,
+      ttl: DEFAULT_CLOUD_TTL,
+      keepAlive: true,
+    })
+    expect(effectiveCloudSandboxView({ image: 'sandbox/custom:1', memory: 2048, region: 'us-pdx-1', ttl: '30m', keepAlive: false })).toEqual({
+      image: 'sandbox/custom:1',
+      memory: 2048,
+      region: 'us-pdx-1',
+      ttl: '30m',
+      keepAlive: false,
+    })
   })
 
   it('accepts keepAlive and short TTL defaults', () => {

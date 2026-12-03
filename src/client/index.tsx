@@ -5,6 +5,7 @@ import type { BlaxelClientContext } from './context.js'
 import { BlaxelComposerAction, type BlaxelComposerActionProps } from './BlaxelComposerAction.js'
 import { BlaxelSandboxBanner } from './BlaxelSandboxBanner.js'
 import { BlaxelSidebarMarker } from './BlaxelSidebarMarker.js'
+import { BlaxelCloudSettings } from './BlaxelCloudSettings.js'
 import { BlaxelSettings } from './BlaxelSettings.js'
 
 export const inject = ['slots', 'sessions', 'conversation']
@@ -34,6 +35,12 @@ export async function apply(ctx: BlaxelClientContext): Promise<void> {
     if (url.searchParams.has('bl_preview_token')) { url.searchParams.delete('bl_preview_token'); window.history.replaceState(null, '', url) }
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'blaxel-cloud-banner', order: 80 },
       (props: SessionSlotProps) => BlaxelCloudBanner({ ...props, mode, conversation: ctx.conversation })))
+    ctx.slots.inject('settings.section', () => ctx.slots.register({
+      name: 'settings.section',
+      id: 'blaxel',
+      order: 240,
+      label: 'Blaxel',
+    }, () => BlaxelCloudSettings({ mode })))
     openWhenListed(ctx, mode.sessionId)
     return
   }

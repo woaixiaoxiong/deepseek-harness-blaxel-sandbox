@@ -18,6 +18,15 @@ import { relatedSessions, validateRelated } from './cloud/related-sessions.js'
 import { installAgentTimingHooks } from './shared/agent-timing.js'
 
 export const CLOUD_ROOT = '/opt/dsh-blaxel'
+
+export interface CloudSandboxView {
+  image: string
+  memory: number
+  region?: string
+  ttl: string
+  keepAlive: boolean
+}
+
 export interface CloudSeed {
   session: SessionInspection
   localOrigin: string
@@ -28,6 +37,24 @@ export interface CloudSeed {
   images?: TransferImage[]
   related?: SessionInspection[]
   draft?: SavedDraft
+  sandbox?: CloudSandboxView
+}
+
+export function parseCloudSandboxView(value: unknown): CloudSandboxView | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const input = value as Record<string, unknown>
+  if (typeof input.image !== 'string' || input.image.trim() === '') return undefined
+  if (typeof input.memory !== 'number' || !Number.isInteger(input.memory) || input.memory < 1) return undefined
+  if (typeof input.ttl !== 'string' || input.ttl.trim() === '') return undefined
+  if (typeof input.keepAlive !== 'boolean') return undefined
+  const region = typeof input.region === 'string' && input.region.trim() !== '' ? input.region : undefined
+  return {
+    image: input.image,
+    memory: input.memory,
+    ttl: input.ttl,
+    keepAlive: input.keepAlive,
+    ...(region === undefined ? {} : { region }),
+  }
 }
 
 function authorized(req: BlaxelHttpRequest): boolean {
@@ -93,9 +120,13 @@ export default class BlaxelCloudGuest extends Service implements CloudExecutionO
         if (path === '/blaxel/api/mode' && req.method === 'GET') {
           try {
             await this.ready
-            return writeJson(res, 200, { ok: true, mode: 'cloud', sessionId: this.seed!.session.meta.id,
-              localOrigin: this.seed!.localOrigin, sandboxName: this.seed!.sandboxName, workspace: this.seed!.workspace,
-              running: this.agent?.status === 'running', held: this.held || this.freezing })
+            const seed = this.seed!
+            return writeJson(res, 200, {
+              ok: true, mode: 'cloud', sessionId: seed.session.meta.id,
+              localOrigin: seed.localOrigin, sandboxName: seed.sandboxName, workspace: seed.workspace,
+              running: this.agent?.status === 'running', held: this.held || this.freezing,
+              ...(seed.sandbox === undefined ? {} : { sandbox: seed.sandbox }),
+            })
           } catch { return writeJson(res, 503, { ok: false, error: 'The cloud session could not be restored' }) }
         }
         writeJson(res, 404, { ok: false, error: 'Unknown cloud action' })
@@ -114,6 +145,11 @@ export default class BlaxelCloudGuest extends Service implements CloudExecutionO
     await this.ctx.get('loader')?.await()
     const seed = JSON.parse(await readFile(`${CLOUD_ROOT}/seed.json`, 'utf8')) as CloudSeed
     seed.session = validateSessionTransfer(seed.session, seed.session.meta.id)
+    seed.sandbox = parseCloudSandboxView(seed.sandbox)
+    try {
+      const view = parseCloudSandboxView(JSON.parse(await readFile(`${CLOUD_ROOT}/sandbox-view.json`, 'utf8')))
+      if (view !== undefined) seed.sandbox = view
+    } catch { /* older hosts have no sandbox-view.json */ }
     this.seed = seed
     if (seed.draft !== undefined && await this.drafts.get(seed.session.meta.id) === undefined) await this.drafts.save(seed.session.meta.id, seed.draft.draft)
     seed.related = validateRelated(seed.session.meta.id, seed.related)
