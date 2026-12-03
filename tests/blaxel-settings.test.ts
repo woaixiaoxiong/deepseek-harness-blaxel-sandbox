@@ -57,6 +57,47 @@ describe('Blaxel settings', () => {
     expect(JSON.parse(await readFile(defaultsPath, 'utf8'))).toEqual(defaults)
   })
 
+  it('saves a workspace custom sandbox image that appears in choices', async () => {
+    const defaultsPath = join(directory, 'config', 'custom-defaults.json')
+    const manager = new BlaxelSettingsManager({ cliConfig: join(directory, 'missing.yaml'), defaults: defaultsPath })
+    const custom = 'sandbox/dsh-guobiao:bf6a60b8c36c648af7503-67a11476'
+    vi.spyOn(manager, 'status').mockResolvedValue({
+      connection: { authenticated: true, source: 'cli', workspace: 'team-one', environment: 'production', profiles: ['team-one'], managedByEnvironment: false },
+      defaults: { image: 'blaxel/ts-app:latest', memory: 4096 },
+      choices: {
+        images: [
+          { value: 'blaxel/ts-app:latest', label: 'Typescript App' },
+          { value: custom, label: 'sandbox/dsh-guobiao' },
+        ],
+        memory: [4096],
+        regions: [{ value: '', label: 'Automatic' }],
+        idleDeletion: [{ value: '30m', label: '30 minutes' }],
+        verified: true,
+        maxMemory: 4096,
+      },
+    })
+    const defaults = await manager.saveDefaults({ image: custom, memory: 4096, ttl: '30m' })
+    expect(defaults.image).toBe(custom)
+    expect(JSON.parse(await readFile(defaultsPath, 'utf8')).image).toBe(custom)
+  })
+
+  it('rejects a sandbox image that is not in the verified choices', async () => {
+    const manager = new BlaxelSettingsManager({ cliConfig: join(directory, 'missing.yaml'), defaults: join(directory, 'defaults.json') })
+    vi.spyOn(manager, 'status').mockResolvedValue({
+      connection: { authenticated: true, source: 'cli', workspace: 'team-one', environment: 'production', profiles: ['team-one'], managedByEnvironment: false },
+      defaults: { image: 'blaxel/ts-app:latest', memory: 4096 },
+      choices: {
+        images: [{ value: 'blaxel/ts-app:latest', label: 'Typescript App' }],
+        memory: [4096],
+        regions: [{ value: '', label: 'Automatic' }],
+        idleDeletion: [{ value: '', label: 'No maximum' }],
+        verified: true,
+        maxMemory: 4096,
+      },
+    })
+    await expect(manager.saveDefaults({ image: 'sandbox/unknown:1', memory: 4096 })).rejects.toThrow('container image')
+  })
+
   it('rejects invalid workspace names and unsafe resource defaults', () => {
     expect(() => validateWorkspace('../other')).toThrow('workspace name')
     expect(() => validateSandboxDefaults({ image: 'bad image', memory: 4096 })).toThrow('sandbox image')
