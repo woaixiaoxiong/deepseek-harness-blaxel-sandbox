@@ -83,6 +83,7 @@ export async function bootCloudHost(
   if (init.exitCode !== 0 && init.exitCode !== 1) throw new Error('Could not prepare the cloud host directory')
   await sandbox.fs.writeBinary(`${CLOUD_ROOT}/plugin.tgz`, await archive())
   if (init.exitCode === 1) await sandbox.fs.write(`${CLOUD_ROOT}/seed.json`, JSON.stringify({ ...seed, previewOrigin: origin }))
+  if (seed.sandbox !== undefined) await sandbox.fs.write(`${CLOUD_ROOT}/sandbox-view.json`, JSON.stringify(seed.sandbox))
   await sandbox.fs.write(`${CLOUD_ROOT}/home/settings.yaml`, stringify(settings))
   await sandbox.fs.write(`${CLOUD_ROOT}/npmrc`, '')
   // Same locked runtime as the local launcher: an unlocked install resolves DSH's

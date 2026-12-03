@@ -12,7 +12,7 @@ This branch implements cloud session handoff. The published tools-only plugin st
 | Cloud DSH host | Private Blaxel sandbox | Conversation, model requests, selected model API key, tools and project files |
 | Browser | Your computer or another device | Authenticated access to the current execution owner |
 
-The same session identity and history move between hosts. Once the cloud page is ready, the laptop can go offline. Reopen from the original computer to renew private access, or use **Copy private link** for another device. Private links grant access until their expiry; sandbox lifetime is independent and defaults to 24 hours.
+The same session identity and history move between hosts. Once the cloud page is ready, the laptop can go offline. Reopen from the original computer to renew private access, or use **Copy private link** for another device. Private links grant access until their expiry; sandbox lifetime is independent and defaults to 1 hour when unset.
 
 ## Requirements
 
@@ -79,14 +79,16 @@ Both capabilities stay on the DSH host. The settings panel reports Up to date or
 
 Settings loads choices from the active Blaxel workspace. Only images, memory sizes, regions, and maximum lifetimes available to that account are selectable. Sandbox image lists official Hub presets together with this workspace's custom sandbox images (`bl get images`). A custom image without `:latest` uses its newest tag; saved custom images stay selectable and can be saved as the default.
 
-Memory is shown directly. Expand **Advanced settings** to change the sandbox image, region, or maximum lifetime. The tested default remains TypeScript App; Base Image is a separate image choice. Workspace images such as `sandbox/dsh-guobiao` appear in the same dropdown.
+Memory is shown directly, from **512 MB** up (128 MB and 256 MB are not listed; Save rejects them). Expand **Advanced settings** to change the sandbox image, region, or maximum lifetime. Empty lifetime is **1 hour** on cloud, not a 7-day platform default. The tested default remains TypeScript App; Base Image is a separate image choice. Workspace images such as `sandbox/dsh-guobiao` appear in the same dropdown.
+
+Cloud preview Settings shows the **current** sandbox (image, region, lifetime, memory, Keep cloud host active) as read-only text. Change those values in local DSH Settings at `http://127.0.0.1:3080`; the preview has no Save.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | Sandbox image | `blaxel/ts-app:latest` | Debian and glibc image prepared for common TypeScript workloads |
-| Memory | `4096` MB | Filtered by the workspace memory limit |
+| Memory | `4096` MB | Filtered by the workspace memory limit; dropdown starts at 512 MB |
 | Region | Automatic | Filtered by workspace availability |
-| Maximum lifetime | 1h for cloud sessions (was 24h) | Filtered by the workspace TTL limit; shorter TTL frees concurrent sandbox slots sooner. TTL is a hard stop / slot freer — not a lower rate while keepAlive holds the box active |
+| Maximum lifetime | 1h for cloud sessions (was 24h) | Empty value is labeled 1 hour (the cloud fallback). Shorter TTL frees concurrent sandbox slots sooner. TTL is a hard stop / slot freer — not a lower rate while keepAlive holds the box active |
 | Keep cloud host active | On | Blaxel `keepAlive` on `dsh-cloud-host`. Turn **off** so idle sandboxes can enter standby (no compute); Turn **on** to avoid standby during long gaps between turns |
 
 Settings → **Advanced settings** opens with a short **cost tips** blurb: active GB·seconds at the public unit **$0.0000115/GB·s**, turn off keepAlive for idle standby, prefer a short TTL for slots, and Move back / Discard when done. Cold/hot billing matrices show keepAlive idle time dominates ΔGB·s more than short reconnect walls — do not invent other dollar figures in the UI.

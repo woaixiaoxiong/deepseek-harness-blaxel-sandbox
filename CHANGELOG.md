@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Cloud Settings (read-only) and sandbox defaults
+
+- Cloud preview Settings shows the current sandbox image, region, lifetime, memory, and Keep cloud host active. The page is read-only; change defaults on local DSH at `http://127.0.0.1:3080`. There is no Save control on the preview.
+- Empty Maximum lifetime is labeled **1 hour** (the cloud fallback). It is not shown as Platform default (7 days).
+- Memory dropdown starts at **512 MB**. 128 MB and 256 MB are no longer listed; Save already rejected them.
+
 ### Settings sandbox images
 
 - Settings → Advanced → Sandbox image lists official Hub presets **and** this workspace's custom sandbox images (`ImageInstance.list` / `bl get images`). Missing `:latest` uses the newest tag. A saved custom image stays selectable (not greyed unavailable) and **Save defaults** accepts it.

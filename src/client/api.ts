@@ -351,7 +351,25 @@ export async function disconnectBlaxelMcp(): Promise<BlaxelCapabilities> {
   return (await call<ApiSuccess & { capabilities: BlaxelCapabilities }>('mcp-logout', 'mcp-logout', {})).capabilities
 }
 
-export type RuntimeMode = { ok: true; mode: 'local' } | { ok: true; mode: 'cloud'; sessionId: string; localOrigin: string; sandboxName: string; workspace: string; running: boolean; held: boolean }
+export interface CloudSandboxView {
+  image: string
+  memory: number
+  region?: string
+  ttl: string
+  keepAlive: boolean
+}
+
+export type RuntimeMode = { ok: true; mode: 'local' } | {
+  ok: true
+  mode: 'cloud'
+  sessionId: string
+  localOrigin: string
+  sandboxName: string
+  workspace: string
+  running: boolean
+  held: boolean
+  sandbox?: CloudSandboxView
+}
 export async function getRuntimeMode(): Promise<RuntimeMode> { return await call<RuntimeMode>('mode') }
 export async function openCloudSession(sessionId: string): Promise<string> {
   return (await call<ApiSuccess & { url: string }>('cloud-open', 'cloud-open', { sessionId })).url

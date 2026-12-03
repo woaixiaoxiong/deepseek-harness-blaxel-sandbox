@@ -44,6 +44,7 @@ function provider() {
     workspaceRoot: '/workspace',
     phase: 'ready' as 'creating' | 'restoring' | 'ready' | 'failed',
     getSandbox: vi.fn(async () => sandbox),
+    sandboxFacts: vi.fn(async (): Promise<{ name: string; image?: string; memory?: number; region?: string; ttl?: string }> => ({ name: 'dsh-abc', image: 'blaxel/ts-app:latest', memory: 4096, ttl: '1h' })),
   }
   const prepared = { snapshot: { repoRoot: '/repo' }, runtime }
   const sessions = {
@@ -134,10 +135,17 @@ describe('CloudHostProvider', () => {
     await host.bootAgent(bound, { session: { meta: { cwd: bound.cwd } } } as never, { model: 'm' }, { DSH_BLAXEL_CONTROL_TOKEN: 'token-1' })
     expect(calls.boot).toHaveBeenCalledWith(
       sandbox,
-      expect.anything(),
+      expect.objectContaining({
+        sandbox: {
+          image: 'blaxel/ts-app:latest',
+          memory: 4096,
+          ttl: '1h',
+          keepAlive: true,
+        },
+      }),
       { model: 'm' },
       { DSH_BLAXEL_CONTROL_TOKEN: 'token-1' },
-      expect.objectContaining({ keepAlive: expect.any(Boolean) }),
+      expect.objectContaining({ keepAlive: true }),
     )
     await host.waitReady(bound)
     await host.startAgent(bound)
@@ -146,6 +154,28 @@ describe('CloudHostProvider', () => {
     expect(calls.request.mock.calls.map(call => call[2])).toEqual(['start', 'open'])
     expect(calls.request.mock.calls.every(call => call[1] === 'token-1')).toBe(true)
     expect(sessions.prepare).toHaveBeenCalledOnce()
+  })
+
+  it('prefers live sandbox facts over local defaults for the cloud Settings snapshot', async () => {
+    const { host, runtime, sandbox } = provider()
+    runtime.sandboxFacts.mockResolvedValueOnce({ name: 'dsh-abc', image: 'sandbox/dsh-guobiao:1', memory: 2048, region: 'us-pdx-1', ttl: '30m' })
+    const bound = await host.bindHost(await host.createHost('/work'), 'session-1', 'Title', binding)
+    await host.bootAgent(bound, { session: { meta: { cwd: bound.cwd } } } as never, {}, {})
+    expect(calls.boot).toHaveBeenCalledWith(
+      sandbox,
+      expect.objectContaining({
+        sandbox: {
+          image: 'sandbox/dsh-guobiao:1',
+          memory: 2048,
+          region: 'us-pdx-1',
+          ttl: '30m',
+          keepAlive: true,
+        },
+      }),
+      {},
+      {},
+      expect.objectContaining({ keepAlive: true }),
+    )
   })
 
   it('attaches an existing host without snapshotting', async () => {
