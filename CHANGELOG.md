@@ -5,8 +5,8 @@
 ### Differently is the cloud host path
 
 - New sandboxes are created with Differently `POST /v1/sandboxes`. The saved image is sent as `template` (Differently forwards that string to the pool as the boot image), with memory, lifetime, and `placement.allowedPools` from settings.
-- Settings store the Differently address, project API key, image, and pool. The API key is not returned to the page or written into errors.
-- A missing project API key fails before a sandbox is created. Differently errors are not turned into a local session.
+- Settings store the Differently address, project API key, project id, image, and pool. The API key is not returned to the page or written into errors.
+- A missing project API key or project id fails before a sandbox is created. Organization and operator keys send `projectId` on `POST /v1/sandboxes`. Differently errors are not turned into a local session.
 - A missing sandbox is still HTTP 409 `sandbox-missing`. Preview still opens port 5173 inside the sandbox.
 - The direct Blaxel adapter remains in the tree for existing tests. It is not the wired `cloudHostProvider`.
 

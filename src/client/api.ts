@@ -24,6 +24,7 @@ export interface DifferentlyPublicSettings {
   baseUrl: string
   image: string
   pool: string
+  projectId: string
   cpu: number
   apiKeyConfigured: boolean
 }
@@ -316,7 +317,7 @@ export async function moveBlaxelChangesLocal(
   return { repoRoot: result.repoRoot, divergence: result.divergence }
 }
 
-export async function saveDifferentlySettings(input: { baseUrl: string; image: string; pool: string; apiKey?: string; cpu?: number }): Promise<DifferentlyPublicSettings> {
+export async function saveDifferentlySettings(input: { baseUrl: string; image: string; pool: string; projectId: string; apiKey?: string; cpu?: number }): Promise<DifferentlyPublicSettings> {
   return (await call<ApiSuccess & { differently: DifferentlyPublicSettings }>('differently', 'differently', { differently: input })).differently
 }
 

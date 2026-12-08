@@ -193,10 +193,13 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   async status(): Promise<CloudHostReport> {
     const bindings = this.store().list().filter(item => item.cloud !== undefined)
     let config: DifferentlyRuntimeConfig | undefined
-    try { config = await requireDifferentlyRuntime(this.options) } catch { config = undefined }
+    let configError: string | undefined
+    try { config = await requireDifferentlyRuntime(this.options) } catch (error) {
+      configError = error instanceof Error ? error.message : 'Differently is not configured'
+    }
     const sandboxes: CloudHostSessionStatus[] = []
     for (const binding of bindings) {
-      sandboxes.push(await this.sessionStatus(binding, config))
+      sandboxes.push(await this.sessionStatus(binding, config, configError))
     }
     const progress = progressByStore.get(this.bindingsPath())
     return { sandboxes, ...(progress === undefined ? {} : { progress }) }
@@ -437,11 +440,11 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
     return payload
   }
 
-  private async sessionStatus(binding: PersistedSandboxBinding, config: DifferentlyRuntimeConfig | undefined): Promise<CloudHostSessionStatus> {
+  private async sessionStatus(binding: PersistedSandboxBinding, config: DifferentlyRuntimeConfig | undefined, configError?: string): Promise<CloudHostSessionStatus> {
     let state: CloudHostSessionStatus['state'] = 'failed'
     let error: string | undefined
     if (config === undefined) {
-      error = 'Differently project API key is not configured'
+      error = configError ?? 'Differently is not configured'
     } else {
       try {
         const sandbox = await this.client(config).getSandbox(hostIdOf(binding))

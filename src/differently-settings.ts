@@ -13,6 +13,7 @@ export interface DifferentlySettingsInput {
   baseUrl: string
   image: string
   pool: string
+  projectId: string
   apiKey?: string
   cpu?: number
 }
@@ -21,6 +22,7 @@ export interface DifferentlyPublicSettings {
   baseUrl: string
   image: string
   pool: string
+  projectId: string
   cpu: number
   apiKeyConfigured: boolean
 }
@@ -53,6 +55,7 @@ interface StoredDifferentlySettings {
   baseUrl: string
   image: string
   pool: string
+  projectId: string
   apiKey: string
   cpu: number
 }
@@ -68,6 +71,7 @@ interface SandboxEnvironment {
 export interface DifferentlyRuntimeConfig {
   baseUrl: string
   apiKey: string
+  projectId: string
   image: string
   pool: string
   cpu: number
@@ -80,6 +84,7 @@ export interface DifferentlyRuntimeConfig {
 
 const IMAGE = /^[^\s\0]{1,256}$/
 const POOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
+const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/
 const API_KEY = /^[^\s\0]{1,512}$/
 
 export function defaultDifferentlyPaths(env: NodeJS.ProcessEnv = process.env): DifferentlyPaths {
@@ -139,6 +144,11 @@ export function validateDifferentlyPool(value: unknown): string {
   return value.trim()
 }
 
+export function validateDifferentlyProjectId(value: unknown): string {
+  if (typeof value !== 'string' || !PROJECT_ID.test(value.trim())) throw new Error('Use a Differently project id')
+  return value.trim()
+}
+
 export function validateDifferentlyApiKey(value: unknown): string {
   if (typeof value !== 'string' || !API_KEY.test(value.trim())) throw new Error('Use a Differently project API key')
   return value.trim()
@@ -165,6 +175,7 @@ function publicView(stored: StoredDifferentlySettings, apiKeyConfigured: boolean
     baseUrl: stored.baseUrl,
     image: stored.image,
     pool: stored.pool,
+    projectId: stored.projectId,
     cpu: stored.cpu,
     apiKeyConfigured,
   }
@@ -189,6 +200,7 @@ function storedFrom(value: unknown): StoredDifferentlySettings | undefined {
     baseUrl: input.baseUrl === undefined || input.baseUrl === '' ? '' : validateDifferentlyBaseUrl(input.baseUrl),
     image: input.image === undefined || input.image === '' ? '' : validateDifferentlyImage(input.image),
     pool: input.pool === undefined || input.pool === '' ? '' : validateDifferentlyPool(input.pool),
+    projectId: input.projectId === undefined || input.projectId === '' ? '' : validateDifferentlyProjectId(input.projectId),
     apiKey,
     cpu: validateDifferentlyCpu(input.cpu),
   }
@@ -220,17 +232,19 @@ async function readSandboxEnvironment(path: string, env: NodeJS.ProcessEnv): Pro
 
 export async function differentlyPublicStatus(options?: DifferentlyRuntimeOptions, env: NodeJS.ProcessEnv = process.env): Promise<DifferentlyPublicSettings> {
   const paths = pathsFrom(options, env)
-  const stored = storedFrom(await readJson(paths.settings)) ?? { baseUrl: '', image: '', pool: '', apiKey: '', cpu: 2 }
+  const stored = storedFrom(await readJson(paths.settings)) ?? { baseUrl: '', image: '', pool: '', projectId: '', apiKey: '', cpu: 2 }
   const sandbox = await readSandboxEnvironment(paths.defaults, env).catch(() => undefined)
   const baseUrl = optionalEnv(env, 'DSH_DIFFERENTLY_BASE_URL') ?? stored.baseUrl
   const image = optionalEnv(env, 'DSH_DIFFERENTLY_IMAGE') ?? (stored.image === '' ? sandbox?.image ?? '' : stored.image)
   const pool = optionalEnv(env, 'DSH_DIFFERENTLY_POOL') ?? stored.pool
+  const projectId = optionalEnv(env, 'DSH_DIFFERENTLY_PROJECT') ?? stored.projectId
   const apiKey = optionalEnv(env, 'DSH_DIFFERENTLY_API_KEY') ?? stored.apiKey
   const cpu = optionalEnv(env, 'DSH_DIFFERENTLY_CPU') === undefined ? stored.cpu : validateDifferentlyCpu(Number(env.DSH_DIFFERENTLY_CPU))
   return {
     baseUrl,
     image,
     pool,
+    projectId,
     cpu,
     apiKeyConfigured: apiKey !== '',
   }
@@ -249,6 +263,7 @@ export async function saveDifferentlySettings(value: unknown, options?: Differen
     baseUrl: validateDifferentlyBaseUrl(input.baseUrl),
     image: validateDifferentlyImage(input.image),
     pool: validateDifferentlyPool(input.pool),
+    projectId: validateDifferentlyProjectId(input.projectId),
     apiKey,
     cpu: validateDifferentlyCpu(input.cpu),
   }
@@ -262,20 +277,23 @@ export async function saveDifferentlySettings(value: unknown, options?: Differen
 /** Settings required to create a sandbox. Missing key fails here, before any host call. */
 export async function requireDifferentlyRuntime(options?: DifferentlyRuntimeOptions, env: NodeJS.ProcessEnv = process.env): Promise<DifferentlyRuntimeConfig> {
   const paths = pathsFrom(options, env)
-  const stored = storedFrom(await readJson(paths.settings)) ?? { baseUrl: '', image: '', pool: '', apiKey: '', cpu: 2 }
+  const stored = storedFrom(await readJson(paths.settings)) ?? { baseUrl: '', image: '', pool: '', projectId: '', apiKey: '', cpu: 2 }
   const sandbox = await readSandboxEnvironment(paths.defaults, env)
   const baseUrl = optionalEnv(env, 'DSH_DIFFERENTLY_BASE_URL') ?? stored.baseUrl
   const apiKey = optionalEnv(env, 'DSH_DIFFERENTLY_API_KEY') ?? stored.apiKey
+  const projectId = optionalEnv(env, 'DSH_DIFFERENTLY_PROJECT') ?? stored.projectId
   const image = optionalEnv(env, 'DSH_DIFFERENTLY_IMAGE') ?? (stored.image === '' ? sandbox.image ?? '' : stored.image)
   const pool = optionalEnv(env, 'DSH_DIFFERENTLY_POOL') ?? stored.pool
   const cpu = optionalEnv(env, 'DSH_DIFFERENTLY_CPU') === undefined ? stored.cpu : validateDifferentlyCpu(Number(env.DSH_DIFFERENTLY_CPU))
   if (baseUrl === '') throw new DifferentlyConfigError('Differently address is not configured')
   if (apiKey === '') throw new DifferentlyConfigError('Differently project API key is not configured')
+  if (projectId === '') throw new DifferentlyConfigError('Differently project id is not configured')
   if (image === '') throw new DifferentlyConfigError('Sandbox image is not configured')
   if (pool === '') throw new DifferentlyConfigError('Differently pool is not configured')
   return {
     baseUrl: validateDifferentlyBaseUrl(baseUrl),
     apiKey: validateDifferentlyApiKey(apiKey),
+    projectId: validateDifferentlyProjectId(projectId),
     image: validateDifferentlyImage(image),
     pool: validateDifferentlyPool(pool),
     cpu,
@@ -294,6 +312,7 @@ export async function requireDifferentlyRuntime(options?: DifferentlyRuntimeOpti
  * sandbox still comes up as the saved DSH image.
  */
 export function differentlySandboxCreateBody(config: DifferentlyRuntimeConfig): {
+  projectId: string
   template: string
   resources: { cpu: number; memoryMiB: number }
   placement: { allowedPools: string[]; regions?: string[] }
@@ -301,6 +320,7 @@ export function differentlySandboxCreateBody(config: DifferentlyRuntimeConfig): 
   labels: { 'dsh.host': 'cloud' }
 } {
   return {
+    projectId: config.projectId,
     template: config.image,
     resources: { cpu: config.cpu, memoryMiB: config.memoryMiB },
     placement: {

@@ -164,6 +164,7 @@ export function BlaxelSettings(): ReactNode {
   const [differentlyUrl, setDifferentlyUrl] = useState('')
   const [differentlyImage, setDifferentlyImage] = useState('')
   const [differentlyPool, setDifferentlyPool] = useState('')
+  const [differentlyProject, setDifferentlyProject] = useState('')
   const [differentlyKey, setDifferentlyKey] = useState('')
   const [editingDifferently, setEditingDifferently] = useState(false)
 
@@ -177,6 +178,7 @@ export function BlaxelSettings(): ReactNode {
         setDifferentlyUrl(next.differently.baseUrl)
         setDifferentlyImage(next.differently.image || next.settings.defaults.image)
         setDifferentlyPool(next.differently.pool)
+        setDifferentlyProject(next.differently.projectId)
       }
       setRefreshError(undefined)
     } catch (cause) {
@@ -300,6 +302,7 @@ export function BlaxelSettings(): ReactNode {
         baseUrl: differentlyUrl,
         image: differentlyImage,
         pool: differentlyPool,
+        projectId: differentlyProject,
         ...(differentlyKey === '' ? {} : { apiKey: differentlyKey }),
       })
       setDifferentlyKey('')
@@ -366,7 +369,7 @@ export function BlaxelSettings(): ReactNode {
     <p style={{ ...muted, fontSize: 13, margin: '0 0 18px' }}>Cloud sandboxes are scheduled through Differently. The pool name selects the provider.</p>
 
     <section style={card}>
-      <SectionTitle title="Differently" detail="Address, project API key, sandbox image, and the pool that should run new sandboxes. The key is not shown again after it is saved." />
+      <SectionTitle title="Differently" detail="Address, project API key, project id, sandbox image, and the pool that should run new sandboxes. The key is not shown again after it is saved." />
       <form onSubmit={event => void saveDifferently(event)} style={{ display: 'grid', gap: 12 }}>
         <div style={{ alignItems: 'center', display: 'flex', gap: 8 }}>
           <StatusPill ok={status?.differently?.apiKeyConfigured === true}>{status?.differently?.apiKeyConfigured === true ? 'API key saved' : 'API key not set'}</StatusPill>
@@ -376,6 +379,9 @@ export function BlaxelSettings(): ReactNode {
         </label>
         <label style={label}>Project API key
           <input autoComplete="off" style={input} type="password" placeholder={status?.differently?.apiKeyConfigured === true ? 'Saved — paste a new key to replace it' : 'Paste project API key'} value={differentlyKey} onChange={event => { setEditingDifferently(true); setDifferentlyKey(event.target.value) }} />
+        </label>
+        <label style={label}>Project id
+          <input autoComplete="off" required style={input} placeholder="prj_…" value={differentlyProject} onChange={event => { setEditingDifferently(true); setDifferentlyProject(event.target.value) }} />
         </label>
         <label style={label}>Sandbox image
           <input autoComplete="off" required style={input} placeholder="sandbox/dsh-guobiao:tag" value={differentlyImage} onChange={event => { setEditingDifferently(true); setDifferentlyImage(event.target.value) }} />

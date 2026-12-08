@@ -46,7 +46,7 @@ async function differentlyFixture(fetchImpl: typeof fetch, withBinding = true) {
   const defaultsPath = join(directory, 'defaults.json')
   const bindingsPath = join(directory, 'bindings.json')
   await writeFile(settingsPath, JSON.stringify({
-    baseUrl: 'http://127.0.0.1:9', apiKey: 'test-project-key', image: 'sandbox/dsh-guobiao:test', pool: 'lab', cpu: 2,
+    baseUrl: 'http://127.0.0.1:9', apiKey: 'test-project-key', image: 'sandbox/dsh-guobiao:test', pool: 'lab', projectId: 'prj_lab', cpu: 2,
   }))
   await writeFile(defaultsPath, JSON.stringify({ image: 'sandbox/dsh-guobiao:test', memory: 4096, ttl: '1h' }))
   if (withBinding) {
@@ -362,7 +362,7 @@ describe('Blaxel Web routing', () => {
         ok: true,
         sandboxes: [],
         settings: { connection: { authenticated: true, source: 'cli' } },
-        differently: { baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', pool: 'lab', cpu: 2, apiKeyConfigured: true },
+        differently: { baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', pool: 'lab', projectId: 'prj_lab', cpu: 2, apiKeyConfigured: true },
       })
       expect(JSON.stringify(target.body())).not.toContain('test-project-key')
       expect(settingsStatus).toHaveBeenCalledOnce()

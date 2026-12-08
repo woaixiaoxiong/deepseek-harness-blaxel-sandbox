@@ -66,7 +66,7 @@ async function fixture() {
     return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
   }
   await writeFile(join(path, 'differently.json'), `${JSON.stringify({
-    baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', pool: 'lab', apiKey: 'test-project-key', cpu: 2,
+    baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', pool: 'lab', projectId: 'prj_lab', apiKey: 'test-project-key', cpu: 2,
   })}\n`)
   new SandboxBindingStore(bindingsPath).save({
     sessionId: local.id,

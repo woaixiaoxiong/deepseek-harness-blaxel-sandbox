@@ -9,6 +9,7 @@ import { PREVIEW_PORT } from '../src/cloud-host/differently-boot.js'
 import { saveDifferentlySettings } from '../src/differently-settings.js'
 
 const KEY = 'test-project-key'
+const PROJECT = 'prj_lab'
 const IMAGE = 'sandbox/dsh-guobiao:bcc912c897a9daf23a718-7f1a7f4c'
 const HOST_ID = `sbx_${'a'.repeat(26)}`
 
@@ -56,7 +57,7 @@ describe('Differently cloud host', () => {
   })
 
   it('sends the saved image on POST /v1/sandboxes and does not send the API key', async () => {
-    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab', cpu: 2 })
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab', projectId: PROJECT, cpu: 2 })
     const calls: Array<{ url: string; method: string; body: string; authorization: string }> = []
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const href = String(url)
@@ -90,7 +91,8 @@ describe('Differently cloud host', () => {
     const prepared = await provider.createHost('/repo')
     const create = calls.find(call => call.method === 'POST' && new URL(call.url).pathname === '/v1/sandboxes')
     expect(create).toBeDefined()
-    const payload = JSON.parse(create!.body) as { template: string; resources: { memoryMiB: number; cpu: number }; placement: { allowedPools: string[]; regions?: string[] }; ttlSeconds: number }
+    const payload = JSON.parse(create!.body) as { projectId: string; template: string; resources: { memoryMiB: number; cpu: number }; placement: { allowedPools: string[]; regions?: string[] }; ttlSeconds: number }
+    expect(payload.projectId).toBe(PROJECT)
     expect(payload.template).toBe(IMAGE)
     expect(payload.resources).toEqual({ cpu: 2, memoryMiB: 4096 })
     expect(payload.placement.allowedPools).toEqual(['lab'])
@@ -103,7 +105,7 @@ describe('Differently cloud host', () => {
   })
 
   it('uses the sandbox-defaults image when Differently settings do not repeat it', async () => {
-    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab' })
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab', projectId: PROJECT })
     const bodies: string[] = []
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       if ((init?.method ?? 'GET') === 'POST' && new URL(String(url)).pathname === '/v1/sandboxes') {
@@ -141,8 +143,24 @@ describe('Differently cloud host', () => {
     expect(snapshotWorktree).not.toHaveBeenCalled()
   })
 
+  it('fails closed when the project id is missing and does not create a sandbox or a local snapshot', async () => {
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab', image: IMAGE })
+    const fetchImpl = vi.fn(async () => jsonResponse(200, { id: HOST_ID, status: 'running' }))
+    const snapshotWorktree = vi.fn(async () => {
+      throw new Error('local snapshot should not run')
+    })
+    const provider = new DifferentlyCloudHostProvider({ ...paths, fetchImpl: fetchImpl as typeof fetch, snapshotWorktree })
+    await expect(provider.createHost('/repo')).rejects.toMatchObject({
+      name: 'DifferentlyConfigError',
+      localFallback: false,
+      message: 'Differently project id is not configured',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(snapshotWorktree).not.toHaveBeenCalled()
+  })
+
   it('does not turn a Differently error into a prepared local host', async () => {
-    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab' })
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab', projectId: PROJECT })
     const fetchImpl = vi.fn(async () => jsonResponse(503, { error: { code: 'provider_unavailable', message: `upstream leaked ${KEY}` } }))
     const snapshotWorktree = vi.fn(async () => ({
       cwd: '/repo', repoRoot: '/repo', relativeCwd: '', remoteCwd: '/workspace',
@@ -155,7 +173,7 @@ describe('Differently cloud host', () => {
   })
 
   it('treats a missing Differently sandbox as gone', async () => {
-    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab' })
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab', projectId: PROJECT })
     await writeFile(paths.bindingsPath, JSON.stringify({
       version: 1,
       bindings: [{
@@ -186,7 +204,7 @@ describe('Differently cloud host', () => {
   })
 
   it('opens preview on port 5173 inside the sandbox', async () => {
-    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab' })
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab', projectId: PROJECT })
     await writeFile(paths.bindingsPath, JSON.stringify({
       version: 1,
       bindings: [{
@@ -227,9 +245,10 @@ describe('Differently cloud host', () => {
       baseUrl: 'http://127.0.0.1:9',
       image: IMAGE,
       pool: 'lab',
+      projectId: PROJECT,
       apiKey: KEY,
     }, { settingsPath })
-    expect(saved).toEqual({ baseUrl: 'http://127.0.0.1:9', image: IMAGE, pool: 'lab', cpu: 2, apiKeyConfigured: true })
+    expect(saved).toEqual({ baseUrl: 'http://127.0.0.1:9', image: IMAGE, pool: 'lab', projectId: PROJECT, cpu: 2, apiKeyConfigured: true })
     expect(JSON.stringify(saved)).not.toContain(KEY)
     const stored = JSON.parse(await readFile(settingsPath, 'utf8')) as { apiKey: string }
     expect(stored.apiKey).toBe(KEY)
@@ -237,6 +256,7 @@ describe('Differently cloud host', () => {
       baseUrl: 'http://127.0.0.1:9',
       image: IMAGE,
       pool: 'other',
+      projectId: PROJECT,
     }, { settingsPath })
     expect(replaced.pool).toBe('other')
     expect(replaced.apiKeyConfigured).toBe(true)
