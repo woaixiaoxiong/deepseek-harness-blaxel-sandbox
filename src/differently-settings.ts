@@ -21,6 +21,8 @@ export interface DifferentlySettingsInput {
 export interface DifferentlyPublicSettings {
   baseUrl: string
   image: string
+  /** Image addresses the settings page can offer. The selected `image` is the create template. */
+  images: string[]
   pool: string
   projectId: string
   cpu: number
@@ -139,6 +141,20 @@ export function validateDifferentlyImage(value: unknown): string {
   return value.trim()
 }
 
+/** Keeps the first copy of each usable image address. Invalid or blank entries are dropped. */
+export function differentlyImageChoices(values: readonly (string | undefined)[]): string[] {
+  const images: string[] = []
+  const seen = new Set<string>()
+  for (const value of values) {
+    if (value === undefined) continue
+    const image = value.trim()
+    if (image === '' || seen.has(image) || !IMAGE.test(image)) continue
+    seen.add(image)
+    images.push(image)
+  }
+  return images
+}
+
 export function validateDifferentlyPool(value: unknown): string {
   if (typeof value !== 'string' || !POOL.test(value.trim())) throw new Error('Use the Differently pool that should run this sandbox')
   return value.trim()
@@ -170,15 +186,40 @@ export function ttlToSeconds(value: string): number {
   return seconds
 }
 
-function publicView(stored: StoredDifferentlySettings, apiKeyConfigured: boolean): DifferentlyPublicSettings {
+function publicView(stored: StoredDifferentlySettings, apiKeyConfigured: boolean, images: string[]): DifferentlyPublicSettings {
   return {
     baseUrl: stored.baseUrl,
     image: stored.image,
+    images,
     pool: stored.pool,
     projectId: stored.projectId,
     cpu: stored.cpu,
     apiKeyConfigured,
   }
+}
+
+/** Image addresses already present on this machine: sandbox defaults, saved Differently settings, and image env vars. */
+async function configuredImageChoices(options: DifferentlyRuntimeOptions | undefined, env: NodeJS.ProcessEnv, storedImage: string): Promise<string[]> {
+  const paths = pathsFrom(options, env)
+  let fileImage: string | undefined
+  try {
+    const value = JSON.parse(await readFile(paths.defaults, 'utf8')) as unknown
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const image = (value as Record<string, unknown>).image
+      if (typeof image === 'string') fileImage = image
+    }
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      if (error instanceof SyntaxError) throw new Error('Saved sandbox defaults are invalid JSON')
+      throw error
+    }
+  }
+  return differentlyImageChoices([
+    fileImage,
+    optionalEnv(env, 'DSH_BLAXEL_IMAGE'),
+    storedImage,
+    optionalEnv(env, 'DSH_DIFFERENTLY_IMAGE'),
+  ])
 }
 
 async function readJson(path: string): Promise<unknown> {
@@ -240,9 +281,11 @@ export async function differentlyPublicStatus(options?: DifferentlyRuntimeOption
   const projectId = optionalEnv(env, 'DSH_DIFFERENTLY_PROJECT') ?? stored.projectId
   const apiKey = optionalEnv(env, 'DSH_DIFFERENTLY_API_KEY') ?? stored.apiKey
   const cpu = optionalEnv(env, 'DSH_DIFFERENTLY_CPU') === undefined ? stored.cpu : validateDifferentlyCpu(Number(env.DSH_DIFFERENTLY_CPU))
+  const images = await configuredImageChoices(options, env, stored.image)
   return {
     baseUrl,
     image,
+    images: differentlyImageChoices([...images, image]),
     pool,
     projectId,
     cpu,
@@ -271,7 +314,7 @@ export async function saveDifferentlySettings(value: unknown, options?: Differen
   const temporary = `${paths.settings}.${String(process.pid)}.tmp`
   await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 })
   await rename(temporary, paths.settings)
-  return publicView(stored, true)
+  return publicView(stored, true, await configuredImageChoices(options, env, stored.image))
 }
 
 /** Settings required to create a sandbox. Missing key fails here, before any host call. */

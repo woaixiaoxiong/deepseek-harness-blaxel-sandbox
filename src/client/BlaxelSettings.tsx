@@ -292,6 +292,13 @@ export function BlaxelSettings(): ReactNode {
   const authLocked = connection?.managedByEnvironment === true || running > 0
   const choices = status?.settings.choices ?? fallbackChoices
   const defaultsVerified = choices.verified
+  const differentlyImageOptions = [...new Set([
+    ...(status?.differently?.images ?? []),
+    ...(defaultsVerified ? choices.images.flatMap(item => item.available === false ? [] : [item.value]) : []),
+  ])]
+  const selectedDifferentlyImage = differentlyImageOptions.includes(differentlyImage)
+    ? differentlyImage
+    : (differentlyImageOptions[0] ?? differentlyImage)
   const skills = status?.settings.capabilities?.skills
   const mcp = status?.settings.capabilities?.mcp
 
@@ -300,7 +307,7 @@ export function BlaxelSettings(): ReactNode {
     await run('differently', 'Differently settings saved.', async () => {
       await saveDifferentlySettings({
         baseUrl: differentlyUrl,
-        image: differentlyImage,
+        image: selectedDifferentlyImage,
         pool: differentlyPool,
         projectId: differentlyProject,
         ...(differentlyKey === '' ? {} : { apiKey: differentlyKey }),
@@ -384,7 +391,11 @@ export function BlaxelSettings(): ReactNode {
           <input autoComplete="off" required style={input} placeholder="prj_…" value={differentlyProject} onChange={event => { setEditingDifferently(true); setDifferentlyProject(event.target.value) }} />
         </label>
         <label style={label}>Sandbox image
-          <input autoComplete="off" required style={input} placeholder="sandbox/dsh-guobiao:tag" value={differentlyImage} onChange={event => { setEditingDifferently(true); setDifferentlyImage(event.target.value) }} />
+          {differentlyImageOptions.length === 0
+            ? <input autoComplete="off" required style={input} placeholder="sandbox/dsh-guobiao:tag" value={differentlyImage} onChange={event => { setEditingDifferently(true); setDifferentlyImage(event.target.value) }} />
+            : <select required style={input} value={selectedDifferentlyImage} onChange={event => { setEditingDifferently(true); setDifferentlyImage(event.target.value) }}>
+              {differentlyImageOptions.map(image => <option key={image} value={image}>{image}</option>)}
+            </select>}
         </label>
         <label style={label}>Pool
           <input autoComplete="off" required style={input} placeholder="Pool name" value={differentlyPool} onChange={event => { setEditingDifferently(true); setDifferentlyPool(event.target.value) }} />

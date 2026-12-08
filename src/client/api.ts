@@ -23,6 +23,7 @@ export interface LaunchProgress {
 export interface DifferentlyPublicSettings {
   baseUrl: string
   image: string
+  images: string[]
   pool: string
   projectId: string
   cpu: number

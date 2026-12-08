@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DifferentlyCloudHostProvider } from '../src/cloud-host/differently-adapter.js'
 import { PREVIEW_PORT } from '../src/cloud-host/differently-boot.js'
-import { saveDifferentlySettings } from '../src/differently-settings.js'
+import { differentlyPublicStatus, saveDifferentlySettings } from '../src/differently-settings.js'
 
 const KEY = 'test-project-key'
 const PROJECT = 'prj_lab'
@@ -102,6 +102,38 @@ describe('Differently cloud host', () => {
     expect(create!.authorization).toBe(`Bearer ${KEY}`)
     expect(prepared.workspaceRoot).toBe('/workspace')
     expect(prepared.snapshot.repoRoot).toBe('/repo')
+  })
+
+  it('sends the selected image as the create template', async () => {
+    const selected = 'sandbox/custom:selected'
+    const paths = await layout(
+      { baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab', projectId: PROJECT, image: selected, cpu: 2 },
+      { image: IMAGE, memory: 4096, ttl: '30m', region: 'us-was-1' },
+    )
+    const bodies: string[] = []
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'POST' && new URL(String(url)).pathname === '/v1/sandboxes') {
+        bodies.push(String(init?.body))
+        return jsonResponse(202, { id: HOST_ID, status: 'running', template: selected })
+      }
+      if (init?.method === 'PUT') return new Response(null, { status: 204 })
+      return jsonResponse(200, { exitCode: 0, stdout: `${'c'.repeat(40)}\n`, stderr: '' })
+    })
+    const provider = new DifferentlyCloudHostProvider({
+      ...paths,
+      fetchImpl: fetchImpl as typeof fetch,
+      snapshotWorktree: async () => ({
+        cwd: '/repo', repoRoot: '/repo', relativeCwd: '', remoteCwd: '/workspace',
+        archivePath: paths.archivePath, tempDir: join(directory, 'snap'), fileCount: 1, skippedSensitive: 0, archiveBytes: 7,
+      }),
+    })
+    await provider.createHost('/repo')
+    expect(JSON.parse(bodies[0] ?? '{}')).toMatchObject({ template: selected })
+    const listed = await differentlyPublicStatus(paths, {})
+    expect(listed.images).toEqual([IMAGE, selected])
+    expect(listed.image).toBe(selected)
+    const withEnv = await differentlyPublicStatus(paths, { DSH_BLAXEL_IMAGE: IMAGE, DSH_DIFFERENTLY_IMAGE: 'sandbox/env:2' })
+    expect(withEnv.images).toEqual([IMAGE, selected, 'sandbox/env:2'])
   })
 
   it('uses the sandbox-defaults image when Differently settings do not repeat it', async () => {
@@ -247,8 +279,8 @@ describe('Differently cloud host', () => {
       pool: 'lab',
       projectId: PROJECT,
       apiKey: KEY,
-    }, { settingsPath })
-    expect(saved).toEqual({ baseUrl: 'http://127.0.0.1:9', image: IMAGE, pool: 'lab', projectId: PROJECT, cpu: 2, apiKeyConfigured: true })
+    }, { settingsPath, defaultsPath: join(directory, 'defaults.json') }, {})
+    expect(saved).toEqual({ baseUrl: 'http://127.0.0.1:9', image: IMAGE, images: [IMAGE], pool: 'lab', projectId: PROJECT, cpu: 2, apiKeyConfigured: true })
     expect(JSON.stringify(saved)).not.toContain(KEY)
     const stored = JSON.parse(await readFile(settingsPath, 'utf8')) as { apiKey: string }
     expect(stored.apiKey).toBe(KEY)
@@ -257,7 +289,7 @@ describe('Differently cloud host', () => {
       image: IMAGE,
       pool: 'other',
       projectId: PROJECT,
-    }, { settingsPath })
+    }, { settingsPath, defaultsPath: join(directory, 'defaults.json') }, {})
     expect(replaced.pool).toBe('other')
     expect(replaced.apiKeyConfigured).toBe(true)
     expect(JSON.stringify(replaced)).not.toContain(KEY)

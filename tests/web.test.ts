@@ -362,7 +362,7 @@ describe('Blaxel Web routing', () => {
         ok: true,
         sandboxes: [],
         settings: { connection: { authenticated: true, source: 'cli' } },
-        differently: { baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', pool: 'lab', projectId: 'prj_lab', cpu: 2, apiKeyConfigured: true },
+        differently: { baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', images: ['sandbox/dsh-guobiao:test'], pool: 'lab', projectId: 'prj_lab', cpu: 2, apiKeyConfigured: true },
       })
       expect(JSON.stringify(target.body())).not.toContain('test-project-key')
       expect(settingsStatus).toHaveBeenCalledOnce()
