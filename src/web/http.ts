@@ -8,7 +8,7 @@ const LOCAL_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/
 export type AuthorizedAction =
   | 'check' | 'open' | 'close' | 'move' | 'reconnect' | 'divergence' | 'sync-local' | 'configure' | 'workspace' | 'login' | 'logout' | 'test'
   | 'oauth-start' | 'oauth-poll' | 'oauth-complete' | 'install-skills' | 'mcp-login' | 'mcp-logout'
-  | 'model-readiness' | 'model-credential' | 'cloud-open' | 'review'
+  | 'model-readiness' | 'model-credential' | 'cloud-open' | 'review' | 'differently'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -69,6 +69,11 @@ export async function readJsonBody(req: BlaxelHttpRequest, limit = MAX_BODY_BYTE
   }
   if (!isRecord(parsed)) throw new Error('Request body must be JSON')
   return parsed
+}
+
+export async function readDifferentlySettingsRequest(req: BlaxelHttpRequest): Promise<unknown> {
+  const body = await readJsonBody(req)
+  return body.differently === undefined ? body : body.differently
 }
 
 export async function readConfigurationRequest(req: BlaxelHttpRequest): Promise<{ defaults: unknown }> {

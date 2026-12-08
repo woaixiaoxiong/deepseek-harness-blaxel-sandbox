@@ -23,10 +23,17 @@ export interface CloudBinding {
   localPermissions?: LocalPermissions
 }
 
+const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/
+const BASELINE_COMMIT = /^[0-9a-f]{40}$/
+
 export interface PersistedSandboxBinding {
   sessionId: string
   title?: string
   sandboxName: string
+  /** Differently sandbox id when this binding was created through Differently. */
+  hostId?: string
+  /** Immutable divergence baseline commit inside the sandbox. */
+  baselineCommit?: string
   cwd: string
   workspaceRoot: string
   sourceRoot: string
@@ -110,10 +117,14 @@ function parseBinding(value: unknown): PersistedSandboxBinding | undefined {
     if (value.localPermissions !== undefined && !validLocalPermissions(value.localPermissions)) return undefined
     cloud = value as CloudBinding
   }
+  if (item.hostId !== undefined && (typeof item.hostId !== 'string' || !HOST_ID.test(item.hostId))) return undefined
+  if (item.baselineCommit !== undefined && (typeof item.baselineCommit !== 'string' || !BASELINE_COMMIT.test(item.baselineCommit))) return undefined
   return {
     sessionId: item.sessionId,
     ...(typeof item.title === 'string' && item.title.trim() !== '' ? { title: item.title.trim() } : {}),
     sandboxName: item.sandboxName,
+    ...(typeof item.hostId === 'string' ? { hostId: item.hostId } : {}),
+    ...(typeof item.baselineCommit === 'string' ? { baselineCommit: item.baselineCommit } : {}),
     cwd: item.cwd,
     workspaceRoot: item.workspaceRoot,
     sourceRoot: item.sourceRoot,

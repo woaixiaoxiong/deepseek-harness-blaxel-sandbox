@@ -1,0 +1,313 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+const DEFAULT_CLOUD_TTL = '1h'
+const MIN_SANDBOX_MEMORY = 512
+
+/**
+ * Differently connection saved for the cloud host.
+ * The project API key is written to a private file and is never returned.
+ */
+export interface DifferentlySettingsInput {
+  baseUrl: string
+  image: string
+  pool: string
+  apiKey?: string
+  cpu?: number
+}
+
+export interface DifferentlyPublicSettings {
+  baseUrl: string
+  image: string
+  pool: string
+  cpu: number
+  apiKeyConfigured: boolean
+}
+
+export interface DifferentlyPaths {
+  settings: string
+  defaults: string
+}
+
+export interface DifferentlyRuntimeOptions {
+  settingsPath?: string
+  defaultsPath?: string
+  bindingsPath?: string
+  fetchImpl?: typeof fetch
+  snapshotWorktree?: (cwd: string) => Promise<import('./web/workspace-snapshot.js').GitWorkspaceSnapshot>
+}
+
+/** Thrown when Differently is not configured. Callers must not continue locally. */
+export class DifferentlyConfigError extends Error {
+  readonly code = 'differently-config'
+  readonly localFallback = false
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'DifferentlyConfigError'
+  }
+}
+
+interface StoredDifferentlySettings {
+  baseUrl: string
+  image: string
+  pool: string
+  apiKey: string
+  cpu: number
+}
+
+interface SandboxEnvironment {
+  image?: string
+  memoryMiB: number
+  ttl: string
+  region?: string
+  keepAlive: boolean
+}
+
+export interface DifferentlyRuntimeConfig {
+  baseUrl: string
+  apiKey: string
+  image: string
+  pool: string
+  cpu: number
+  memoryMiB: number
+  ttl: string
+  ttlSeconds: number
+  region?: string
+  keepAlive: boolean
+}
+
+const IMAGE = /^[^\s\0]{1,256}$/
+const POOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
+const API_KEY = /^[^\s\0]{1,512}$/
+
+export function defaultDifferentlyPaths(env: NodeJS.ProcessEnv = process.env): DifferentlyPaths {
+  const configHome = env.XDG_CONFIG_HOME ?? join(homedir(), '.config')
+  const directory = join(configHome, 'deepseek-harness')
+  return {
+    settings: join(directory, 'differently.json'),
+    defaults: join(directory, 'blaxel-sandbox.json'),
+  }
+}
+
+export function differentlyOptionsFrom(ctx: object): DifferentlyRuntimeOptions | undefined {
+  if (!('differently' in ctx)) return undefined
+  const value = (ctx as { differently?: unknown }).differently
+  if (value === undefined || typeof value !== 'object' || value === null) return undefined
+  return value as DifferentlyRuntimeOptions
+}
+
+function pathsFrom(options?: DifferentlyRuntimeOptions, env: NodeJS.ProcessEnv = process.env): DifferentlyPaths {
+  const defaults = defaultDifferentlyPaths(env)
+  return {
+    settings: options?.settingsPath ?? defaults.settings,
+    defaults: options?.defaultsPath ?? defaults.defaults,
+  }
+}
+
+export function redactSecret(text: string, secret: string | undefined): string {
+  if (secret === undefined || secret === '') return text
+  return text.split(secret).join('[redacted]')
+}
+
+function optionalEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name]?.trim()
+  return value === undefined || value === '' ? undefined : value
+}
+
+export function validateDifferentlyBaseUrl(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 300 || value.includes('\0')) throw new Error('Use a valid Differently address')
+  let url: URL
+  try { url = new URL(value.trim()) } catch { throw new Error('Use a valid Differently address') }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Differently address must be http or https')
+  if (url.username !== '' || url.password !== '') throw new Error('Put the project API key in its own field, not in the address')
+  if (url.hash !== '') throw new Error('Use a valid Differently address')
+  url.hash = ''
+  url.search = ''
+  const text = url.toString().replace(/\/$/, '')
+  return text
+}
+
+export function validateDifferentlyImage(value: unknown): string {
+  if (typeof value !== 'string' || !IMAGE.test(value.trim())) throw new Error('Use a valid sandbox image')
+  return value.trim()
+}
+
+export function validateDifferentlyPool(value: unknown): string {
+  if (typeof value !== 'string' || !POOL.test(value.trim())) throw new Error('Use the Differently pool that should run this sandbox')
+  return value.trim()
+}
+
+export function validateDifferentlyApiKey(value: unknown): string {
+  if (typeof value !== 'string' || !API_KEY.test(value.trim())) throw new Error('Use a Differently project API key')
+  return value.trim()
+}
+
+export function validateDifferentlyCpu(value: unknown): number {
+  if (value === undefined) return 2
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 256) throw new Error('CPU must be a whole number from 1 to 256')
+  return value
+}
+
+export function ttlToSeconds(value: string): number {
+  const match = /^(\d+)(m|h|d|w)$/.exec(value)
+  if (match === null) throw new Error('Idle deletion time must look like 30m, 24h, 7d, or 1w')
+  const amount = Number(match[1])
+  const unit = match[2] === 'm' ? 60 : match[2] === 'h' ? 3600 : match[2] === 'd' ? 86_400 : 604_800
+  const seconds = amount * unit
+  if (!Number.isSafeInteger(seconds) || seconds < 60) throw new Error('Idle deletion time must be at least 60 seconds')
+  return seconds
+}
+
+function publicView(stored: StoredDifferentlySettings, apiKeyConfigured: boolean): DifferentlyPublicSettings {
+  return {
+    baseUrl: stored.baseUrl,
+    image: stored.image,
+    pool: stored.pool,
+    cpu: stored.cpu,
+    apiKeyConfigured,
+  }
+}
+
+async function readJson(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, 'utf8')) as unknown
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    if (error instanceof SyntaxError) throw new Error('Saved Differently settings are invalid JSON')
+    throw error
+  }
+}
+
+function storedFrom(value: unknown): StoredDifferentlySettings | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Saved Differently settings are invalid')
+  const input = value as Record<string, unknown>
+  const apiKey = typeof input.apiKey === 'string' && input.apiKey !== '' ? validateDifferentlyApiKey(input.apiKey) : ''
+  return {
+    baseUrl: input.baseUrl === undefined || input.baseUrl === '' ? '' : validateDifferentlyBaseUrl(input.baseUrl),
+    image: input.image === undefined || input.image === '' ? '' : validateDifferentlyImage(input.image),
+    pool: input.pool === undefined || input.pool === '' ? '' : validateDifferentlyPool(input.pool),
+    apiKey,
+    cpu: validateDifferentlyCpu(input.cpu),
+  }
+}
+
+async function readSandboxEnvironment(path: string, env: NodeJS.ProcessEnv): Promise<SandboxEnvironment> {
+  let parsed: Record<string, unknown> = {}
+  try {
+    const value = JSON.parse(await readFile(path, 'utf8')) as unknown
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) parsed = value as Record<string, unknown>
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      if (error instanceof SyntaxError) throw new Error('Saved sandbox defaults are invalid JSON')
+      throw error
+    }
+  }
+  const imageValue = optionalEnv(env, 'DSH_BLAXEL_IMAGE') ?? (typeof parsed.image === 'string' ? parsed.image : undefined)
+  const image = imageValue === undefined ? undefined : validateDifferentlyImage(imageValue)
+  const memoryValue = optionalEnv(env, 'DSH_BLAXEL_MEMORY')
+  const memory = memoryValue !== undefined ? Number(memoryValue) : parsed.memory
+  const memoryMiB = typeof memory === 'number' && Number.isInteger(memory) ? memory : 4096
+  if (memoryMiB < MIN_SANDBOX_MEMORY || memoryMiB > 131_072) throw new Error('Memory must be a whole number from 512 to 131072 MB')
+  const ttlValue = optionalEnv(env, 'DSH_BLAXEL_TTL') ?? (typeof parsed.ttl === 'string' && parsed.ttl !== '' ? parsed.ttl : DEFAULT_CLOUD_TTL)
+  const regionValue = optionalEnv(env, 'DSH_BLAXEL_REGION') ?? (typeof parsed.region === 'string' ? parsed.region : undefined)
+  const region = regionValue === undefined || regionValue.trim() === '' ? undefined : regionValue.trim()
+  const keepAlive = parsed.keepAlive === false ? false : true
+  return { ...(image === undefined ? {} : { image }), memoryMiB, ttl: ttlValue, ...(region === undefined ? {} : { region }), keepAlive }
+}
+
+export async function differentlyPublicStatus(options?: DifferentlyRuntimeOptions, env: NodeJS.ProcessEnv = process.env): Promise<DifferentlyPublicSettings> {
+  const paths = pathsFrom(options, env)
+  const stored = storedFrom(await readJson(paths.settings)) ?? { baseUrl: '', image: '', pool: '', apiKey: '', cpu: 2 }
+  const sandbox = await readSandboxEnvironment(paths.defaults, env).catch(() => undefined)
+  const baseUrl = optionalEnv(env, 'DSH_DIFFERENTLY_BASE_URL') ?? stored.baseUrl
+  const image = optionalEnv(env, 'DSH_DIFFERENTLY_IMAGE') ?? (stored.image === '' ? sandbox?.image ?? '' : stored.image)
+  const pool = optionalEnv(env, 'DSH_DIFFERENTLY_POOL') ?? stored.pool
+  const apiKey = optionalEnv(env, 'DSH_DIFFERENTLY_API_KEY') ?? stored.apiKey
+  const cpu = optionalEnv(env, 'DSH_DIFFERENTLY_CPU') === undefined ? stored.cpu : validateDifferentlyCpu(Number(env.DSH_DIFFERENTLY_CPU))
+  return {
+    baseUrl,
+    image,
+    pool,
+    cpu,
+    apiKeyConfigured: apiKey !== '',
+  }
+}
+
+export async function saveDifferentlySettings(value: unknown, options?: DifferentlyRuntimeOptions, env: NodeJS.ProcessEnv = process.env): Promise<DifferentlyPublicSettings> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Differently settings must be an object')
+  const input = value as Record<string, unknown>
+  const paths = pathsFrom(options, env)
+  const previous = storedFrom(await readJson(paths.settings))
+  const apiKey = input.apiKey === undefined || input.apiKey === ''
+    ? previous?.apiKey ?? ''
+    : validateDifferentlyApiKey(input.apiKey)
+  if (apiKey === '') throw new Error('A Differently project API key is required')
+  const stored: StoredDifferentlySettings = {
+    baseUrl: validateDifferentlyBaseUrl(input.baseUrl),
+    image: validateDifferentlyImage(input.image),
+    pool: validateDifferentlyPool(input.pool),
+    apiKey,
+    cpu: validateDifferentlyCpu(input.cpu),
+  }
+  await mkdir(dirname(paths.settings), { recursive: true, mode: 0o700 })
+  const temporary = `${paths.settings}.${String(process.pid)}.tmp`
+  await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 })
+  await rename(temporary, paths.settings)
+  return publicView(stored, true)
+}
+
+/** Settings required to create a sandbox. Missing key fails here, before any host call. */
+export async function requireDifferentlyRuntime(options?: DifferentlyRuntimeOptions, env: NodeJS.ProcessEnv = process.env): Promise<DifferentlyRuntimeConfig> {
+  const paths = pathsFrom(options, env)
+  const stored = storedFrom(await readJson(paths.settings)) ?? { baseUrl: '', image: '', pool: '', apiKey: '', cpu: 2 }
+  const sandbox = await readSandboxEnvironment(paths.defaults, env)
+  const baseUrl = optionalEnv(env, 'DSH_DIFFERENTLY_BASE_URL') ?? stored.baseUrl
+  const apiKey = optionalEnv(env, 'DSH_DIFFERENTLY_API_KEY') ?? stored.apiKey
+  const image = optionalEnv(env, 'DSH_DIFFERENTLY_IMAGE') ?? (stored.image === '' ? sandbox.image ?? '' : stored.image)
+  const pool = optionalEnv(env, 'DSH_DIFFERENTLY_POOL') ?? stored.pool
+  const cpu = optionalEnv(env, 'DSH_DIFFERENTLY_CPU') === undefined ? stored.cpu : validateDifferentlyCpu(Number(env.DSH_DIFFERENTLY_CPU))
+  if (baseUrl === '') throw new DifferentlyConfigError('Differently address is not configured')
+  if (apiKey === '') throw new DifferentlyConfigError('Differently project API key is not configured')
+  if (image === '') throw new DifferentlyConfigError('Sandbox image is not configured')
+  if (pool === '') throw new DifferentlyConfigError('Differently pool is not configured')
+  return {
+    baseUrl: validateDifferentlyBaseUrl(baseUrl),
+    apiKey: validateDifferentlyApiKey(apiKey),
+    image: validateDifferentlyImage(image),
+    pool: validateDifferentlyPool(pool),
+    cpu,
+    memoryMiB: sandbox.memoryMiB,
+    ttl: sandbox.ttl,
+    ttlSeconds: ttlToSeconds(sandbox.ttl),
+    ...(sandbox.region === undefined ? {} : { region: sandbox.region }),
+    keepAlive: sandbox.keepAlive,
+  }
+}
+
+/**
+ * Body of POST /v1/sandboxes.
+ * Differently has no image field. `template` is forwarded to the pool adapter
+ * as the boot image when that name is not a registered template, so the
+ * sandbox still comes up as the saved DSH image.
+ */
+export function differentlySandboxCreateBody(config: DifferentlyRuntimeConfig): {
+  template: string
+  resources: { cpu: number; memoryMiB: number }
+  placement: { allowedPools: string[]; regions?: string[] }
+  ttlSeconds: number
+  labels: { 'dsh.host': 'cloud' }
+} {
+  return {
+    template: config.image,
+    resources: { cpu: config.cpu, memoryMiB: config.memoryMiB },
+    placement: {
+      allowedPools: [config.pool],
+      ...(config.region === undefined ? {} : { regions: [config.region] }),
+    },
+    ttlSeconds: config.ttlSeconds,
+    labels: { 'dsh.host': 'cloud' },
+  }
+}
