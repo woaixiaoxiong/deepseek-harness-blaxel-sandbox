@@ -398,7 +398,7 @@ export function BlaxelSettings(): ReactNode {
             </select>}
         </label>
         <label style={label}>Pool
-          <input autoComplete="off" required style={input} placeholder="Pool name" value={differentlyPool} onChange={event => { setEditingDifferently(true); setDifferentlyPool(event.target.value) }} />
+          <input autoComplete="off" required style={input} placeholder="blaxel" value={differentlyPool} onChange={event => { setEditingDifferently(true); setDifferentlyPool(event.target.value) }} />
         </label>
         <button data-variant="primary" type="submit" style={{ ...primaryButton, justifySelf: 'start' }} disabled={busy !== undefined}>{busy === 'differently' ? 'Saving…' : 'Save Differently settings'}</button>
       </form>

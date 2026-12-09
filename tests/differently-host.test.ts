@@ -136,6 +136,35 @@ describe('Differently cloud host', () => {
     expect(withEnv.images).toEqual([IMAGE, selected, 'sandbox/env:2'])
   })
 
+  it('sends the selected blaxel pool and keeps the selected image as the template', async () => {
+    const selected = 'sandbox/dsh-guobiao:selected'
+    const paths = await layout(
+      { baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'blaxel', projectId: PROJECT, image: selected, cpu: 2 },
+      { image: IMAGE, memory: 4096, ttl: '30m', region: 'us-was-1' },
+    )
+    const bodies: string[] = []
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'POST' && new URL(String(url)).pathname === '/v1/sandboxes') {
+        bodies.push(String(init?.body))
+        return jsonResponse(202, { id: HOST_ID, status: 'running', template: selected })
+      }
+      if (init?.method === 'PUT') return new Response(null, { status: 204 })
+      return jsonResponse(200, { exitCode: 0, stdout: `${'d'.repeat(40)}\n`, stderr: '' })
+    })
+    const provider = new DifferentlyCloudHostProvider({
+      ...paths,
+      fetchImpl: fetchImpl as typeof fetch,
+      snapshotWorktree: async () => ({
+        cwd: '/repo', repoRoot: '/repo', relativeCwd: '', remoteCwd: '/workspace',
+        archivePath: paths.archivePath, tempDir: join(directory, 'snap'), fileCount: 1, skippedSensitive: 0, archiveBytes: 7,
+      }),
+    })
+    await provider.createHost('/repo')
+    const payload = JSON.parse(bodies[0] ?? '{}') as { template: string; placement: { allowedPools: string[] } }
+    expect(payload.placement.allowedPools).toEqual(['blaxel'])
+    expect(payload.template).toBe(selected)
+  })
+
   it('uses the sandbox-defaults image when Differently settings do not repeat it', async () => {
     const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, pool: 'lab', projectId: PROJECT })
     const bodies: string[] = []

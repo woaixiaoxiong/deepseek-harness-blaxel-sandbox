@@ -4,7 +4,7 @@
 
 ### Differently is the cloud host path
 
-- New sandboxes are created with Differently `POST /v1/sandboxes`. The saved image is sent as `template` (Differently forwards that string to the pool as the boot image), with memory, lifetime, and `placement.allowedPools` from settings.
+- New sandboxes are created with Differently `POST /v1/sandboxes`. The saved image is sent as `template` (Differently forwards that string to the pool as the boot image), with memory, lifetime, and `placement.allowedPools` from settings. The pool defaults to `blaxel`. `DSH_DIFFERENTLY_POOL` overrides `differently.json`, which overrides that default.
 - Settings store the Differently address, project API key, project id, image, and pool. The API key is not returned to the page or written into errors.
 - The Differently sandbox image is a dropdown of addresses already on this machine (sandbox defaults, including the saved 国标 image, `differently.json`, and `DSH_DIFFERENTLY_IMAGE` / `DSH_BLAXEL_IMAGE`). The selected address is the create `template`. A typed address is offered after it is saved when nothing else is listed.
 - A missing project API key or project id fails before a sandbox is created. Organization and operator keys send `projectId` on `POST /v1/sandboxes`. Differently errors are not turned into a local session.
