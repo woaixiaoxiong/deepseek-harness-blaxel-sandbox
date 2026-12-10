@@ -1,4 +1,5 @@
 import { redactSecret } from '../differently-settings.js'
+import { shellQuote } from '../shared/shell.js'
 
 export interface DifferentlySandbox {
   id: string
@@ -23,6 +24,16 @@ export class DifferentlyApiError extends Error {
 }
 
 export const SANDBOX_GONE_MESSAGE = 'The sandbox no longer exists.'
+
+/** Clear action when Differently/Blaxel pool credentials are rejected. Fail-closed; do not retry blindly. */
+export const POOL_CREDENTIAL_REJECTED_MESSAGE =
+  'Differently pool credentials were rejected. Update the Blaxel pool credential secret in Differently, run reconcile, then retry open. Do not retry without refreshing the pool credential.'
+
+export function isPoolCredentialRejection(status: number, message: string, code?: string): boolean {
+  if (status === 401 || status === 403) return true
+  if (code !== undefined && /auth|unauthorized|forbidden|credential/i.test(code)) return true
+  return /credentials were rejected|credential reference|AUTHENTICATION_REQUIRED|unauthorized|invalid.?token/i.test(message)
+}
 
 function endpoint(baseUrl: string, path: string): URL {
   const url = new URL(baseUrl)
@@ -76,9 +87,11 @@ export class DifferentlyClient {
   }
 
   async exec(id: string, command: string, options: { cwd?: string; env?: Record<string, string>; timeoutSeconds?: number } = {}): Promise<DifferentlyExecResult> {
+    // Differently runs commands under the image `/bin/sh` (often dash). Bash is
+    // required for `set -o pipefail` used by review / Move back divergence.
     const value = await this.request('POST', `/v1/sandboxes/${encodeURIComponent(id)}/exec`, {
       json: {
-        command,
+        command: `bash -o pipefail -c ${shellQuote(command)}`,
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         ...(options.env === undefined ? {} : { env: options.env }),
         ...(options.timeoutSeconds === undefined ? {} : { timeoutSeconds: options.timeoutSeconds }),
@@ -187,6 +200,10 @@ export class DifferentlyClient {
       if (typeof parsed.error?.code === 'string') code = parsed.error.code
       if (typeof parsed.error?.message === 'string' && parsed.error.message !== '') message = parsed.error.message
     } catch { /* keep the status */ }
-    throw new DifferentlyApiError(response.status, code, redactSecret(message, this.apiKey))
+    const redacted = redactSecret(message, this.apiKey)
+    if (isPoolCredentialRejection(response.status, redacted, code)) {
+      throw new DifferentlyApiError(response.status, code === 'internal' ? 'credentials_rejected' : code, POOL_CREDENTIAL_REJECTED_MESSAGE)
+    }
+    throw new DifferentlyApiError(response.status, code, redacted)
   }
 }

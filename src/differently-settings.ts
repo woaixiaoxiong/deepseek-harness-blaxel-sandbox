@@ -3,7 +3,10 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
-const DEFAULT_CLOUD_TTL = '1h'
+/** Differently create floor and unset fallback — short TTLs surface as Preparing / sandbox gone. */
+export const DEFAULT_CLOUD_TTL = '2h'
+/** Create always requests at least two hours, even when blaxel-sandbox.json still says 30m/1h. */
+export const MIN_DIFFERENTLY_CLOUD_TTL_SECONDS = 2 * 60 * 60
 const MIN_SANDBOX_MEMORY = 512
 /** Pool used when neither the environment nor differently.json names one. */
 const DEFAULT_DIFFERENTLY_POOL = 'blaxel'
@@ -379,6 +382,8 @@ export async function requireDifferentlyRuntime(options?: DifferentlyRuntimeOpti
   if (apiKey === '') throw new DifferentlyConfigError('Differently project API key is not configured')
   if (projectId === '') throw new DifferentlyConfigError('Differently project id is not configured')
   if (image === '') throw new DifferentlyConfigError('Sandbox image is not configured')
+  const requestedTtlSeconds = ttlToSeconds(sandbox.ttl)
+  const ttlSeconds = Math.max(requestedTtlSeconds, MIN_DIFFERENTLY_CLOUD_TTL_SECONDS)
   return {
     baseUrl: validateDifferentlyBaseUrl(baseUrl),
     apiKey: validateDifferentlyApiKey(apiKey),
@@ -387,8 +392,8 @@ export async function requireDifferentlyRuntime(options?: DifferentlyRuntimeOpti
     pool: validateDifferentlyPool(pool),
     cpu,
     memoryMiB: sandbox.memoryMiB,
-    ttl: sandbox.ttl,
-    ttlSeconds: ttlToSeconds(sandbox.ttl),
+    ttl: ttlSeconds > requestedTtlSeconds ? DEFAULT_CLOUD_TTL : sandbox.ttl,
+    ttlSeconds,
     ...(sandbox.region === undefined ? {} : { region: sandbox.region }),
     keepAlive: sandbox.keepAlive,
   }

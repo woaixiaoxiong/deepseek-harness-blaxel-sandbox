@@ -31,8 +31,22 @@ import {
   type CloudSessionHandle,
   type PreparedCloudHost,
 } from './provider.js'
-import { DifferentlyApiError, DifferentlyClient, SANDBOX_GONE_MESSAGE } from './differently-client.js'
+import {
+  DifferentlyApiError,
+  DifferentlyClient,
+  POOL_CREDENTIAL_REJECTED_MESSAGE,
+  SANDBOX_GONE_MESSAGE,
+  isPoolCredentialRejection,
+} from './differently-client.js'
 import { PREVIEW_PORT, bootDifferentlyGuest, differentlyGuestRunning, prepareDifferentlyWorkspace } from './differently-boot.js'
+
+/** First waitRunning / waitReady delay; grows up to the cap so ready sandboxes return quickly. */
+export const DIFFERENTLY_POLL_INITIAL_MS = 250
+export const DIFFERENTLY_POLL_MAX_MS = 1_000
+/** Re-check guest process at most this often while health is still coming up. */
+export const DIFFERENTLY_PROCESS_CHECK_MS = 5_000
+export const DIFFERENTLY_WAIT_READY_MS = 60_000
+export const DIFFERENTLY_WAIT_RUNNING_MS = 120_000
 
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/
 const progressByStore = new Map<string, LaunchProgress | undefined>()
@@ -244,15 +258,29 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   }
 
   async waitReady(host: CloudSessionHandle): Promise<void> {
-    const deadline = Date.now() + 60_000
+    const deadline = Date.now() + DIFFERENTLY_WAIT_READY_MS
+    let previewUrl: string | undefined
+    let delayMs = DIFFERENTLY_POLL_INITIAL_MS
+    let nextProcessCheck = 0
     while (true) {
       try {
-        await this.control(host, 'health')
+        if (previewUrl === undefined) previewUrl = await this.previewUrl(host)
+        await this.controlAt(previewUrl, host, 'health')
         return
       } catch (error) {
         if (error instanceof Error && error.message === SANDBOX_GONE_MESSAGE) throw error
-        if (!await this.agentRunning(host) || Date.now() >= deadline) throw error
-        await new Promise(resolve => setTimeout(resolve, 1000))
+        if (error instanceof Error && error.message === POOL_CREDENTIAL_REJECTED_MESSAGE) throw error
+        if (isUnrecoverableOpenError(error)) throw error
+        // Port expose can mint a new preview URL; drop the cache only when expose itself failed.
+        if (previewUrl === undefined || isPreviewExposeError(error)) previewUrl = undefined
+        const now = Date.now()
+        if (now >= deadline) throw error
+        if (now >= nextProcessCheck) {
+          if (!await this.agentRunning(host)) throw error
+          nextProcessCheck = now + DIFFERENTLY_PROCESS_CHECK_MS
+        }
+        await new Promise(resolve => setTimeout(resolve, delayMs))
+        delayMs = Math.min(delayMs * 2, DIFFERENTLY_POLL_MAX_MS)
       }
     }
   }
@@ -413,32 +441,43 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   }
 
   private async waitRunning(client: DifferentlyClient, id: string, secret: string): Promise<void> {
-    const deadline = Date.now() + 120_000
+    const deadline = Date.now() + DIFFERENTLY_WAIT_RUNNING_MS
+    let delayMs = 0
     while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 1000))
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs))
       const sandbox = await client.getSandbox(id)
       if (sandbox.status === 'running') return
       if (sandbox.status === 'failed' || sandbox.status === 'terminated') {
         const reason = sandbox.statusReason === undefined ? '' : `: ${redactSecret(sandbox.statusReason, secret)}`
-        throw new Error(`Differently sandbox is ${sandbox.status}${reason}`)
+        const detail = redactSecret(`Differently sandbox is ${sandbox.status}${reason}`, secret)
+        if (isPoolCredentialRejection(0, detail)) throw new Error(POOL_CREDENTIAL_REJECTED_MESSAGE)
+        throw new Error(detail)
       }
+      delayMs = delayMs === 0 ? DIFFERENTLY_POLL_INITIAL_MS : Math.min(Math.max(delayMs * 2, DIFFERENTLY_POLL_INITIAL_MS), DIFFERENTLY_POLL_MAX_MS)
     }
     throw new Error('Differently sandbox stayed queued')
   }
 
-  private async control(host: CloudSessionHandle, command: string): Promise<Record<string, unknown>> {
+  private async previewUrl(host: CloudSessionHandle): Promise<string> {
     const config = await requireDifferentlyRuntime(this.options)
     const binding = this.connectedBinding(host)
-    const token = binding.cloud?.controlToken
-    if (token === undefined) throw new Error('Reconnect the cloud sandbox before opening the session')
-    let preview: { url: string }
     try {
-      preview = await this.client(config).exposePort(hostIdOf(binding), PREVIEW_PORT)
+      return (await this.client(config).exposePort(hostIdOf(binding), PREVIEW_PORT)).url
     } catch (error) {
       if (error instanceof DifferentlyApiError && (error.status === 404 || error.code === 'not_found')) throw new Error(SANDBOX_GONE_MESSAGE)
       throw this.failClosed(error, config.apiKey)
     }
-    const response = await (this.options.fetchImpl ?? fetch)(controlUrl(preview.url), {
+  }
+
+  private async control(host: CloudSessionHandle, command: string): Promise<Record<string, unknown>> {
+    return await this.controlAt(await this.previewUrl(host), host, command)
+  }
+
+  private async controlAt(previewUrl: string, host: CloudSessionHandle, command: string): Promise<Record<string, unknown>> {
+    const binding = this.connectedBinding(host)
+    const token = binding.cloud?.controlToken
+    if (token === undefined) throw new Error('Reconnect the cloud sandbox before opening the session')
+    const response = await (this.options.fetchImpl ?? fetch)(controlUrl(previewUrl), {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'x-dsh-cloud-command': command === 'open' ? 'health' : command },
       signal: AbortSignal.timeout(command === 'freeze' ? 360_000 : 60_000),
@@ -446,8 +485,12 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
     const text = await response.text()
     let payload: Record<string, unknown>
     try { payload = JSON.parse(text) as Record<string, unknown> } catch { throw new Error('The cloud session returned an unreadable response') }
-    if (!response.ok || payload.ok !== true) throw new Error(typeof payload.error === 'string' ? payload.error : 'The cloud session could not be reached')
-    if (command === 'open') return { url: preview.url }
+    if (!response.ok || payload.ok !== true) {
+      const detail = typeof payload.error === 'string' ? payload.error : 'The cloud session could not be reached'
+      if (isPoolCredentialRejection(response.status, detail)) throw new Error(POOL_CREDENTIAL_REJECTED_MESSAGE)
+      throw new Error(detail)
+    }
+    if (command === 'open') return { url: previewUrl }
     return payload
   }
 
@@ -492,13 +535,29 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   }
 
   private failClosed(error: unknown, secret?: string): Error {
-    if (error instanceof DifferentlyApiError) return error
+    if (error instanceof DifferentlyApiError) {
+      if (isPoolCredentialRejection(error.status, error.message, error.code)) {
+        return new DifferentlyApiError(error.status, error.code, POOL_CREDENTIAL_REJECTED_MESSAGE)
+      }
+      return error
+    }
     if (error instanceof Error) {
       const redacted = redactSecret(error.message, secret)
+      if (isPoolCredentialRejection(0, redacted)) return new Error(POOL_CREDENTIAL_REJECTED_MESSAGE)
       return redacted === error.message ? error : new Error(redacted)
     }
     return new Error('Cloud setup failed')
   }
+}
+
+function isUnrecoverableOpenError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if (error.message === POOL_CREDENTIAL_REJECTED_MESSAGE) return true
+  return isPoolCredentialRejection(0, error.message)
+}
+
+function isPreviewExposeError(error: unknown): boolean {
+  return error instanceof DifferentlyApiError
 }
 
 function parseFrozenTranscript(value: Record<string, unknown>): CloudFrozenTranscript {

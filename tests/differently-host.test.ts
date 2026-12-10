@@ -14,7 +14,8 @@ vi.mock('../src/cloud-host/differently-boot.js', async (importOriginal) => {
 
 import { DifferentlyCloudHostProvider } from '../src/cloud-host/differently-adapter.js'
 import { PREVIEW_PORT } from '../src/cloud-host/differently-boot.js'
-import { differentlyPublicStatus, saveDifferentlySettings } from '../src/differently-settings.js'
+import { DifferentlyClient, POOL_CREDENTIAL_REJECTED_MESSAGE } from '../src/cloud-host/differently-client.js'
+import { differentlyPublicStatus, requireDifferentlyRuntime, saveDifferentlySettings } from '../src/differently-settings.js'
 
 const KEY = 'test-project-key'
 const PROJECT = 'prj_lab'
@@ -105,7 +106,8 @@ describe('Differently cloud host', () => {
     expect(payload.resources).toEqual({ cpu: 2, memoryMiB: 4096 })
     expect(payload.placement.allowedPools).toEqual(['lab'])
     expect(payload.placement.regions).toEqual(['us-was-1'])
-    expect(payload.ttlSeconds).toBe(1800)
+    // Differently create floors short defaults (30m) to at least 2h.
+    expect(payload.ttlSeconds).toBe(7200)
     expect(create!.body).not.toContain(KEY)
     expect(create!.authorization).toBe(`Bearer ${KEY}`)
     expect(prepared.workspaceRoot).toBe('/workspace')
@@ -426,5 +428,133 @@ describe('Differently cloud host', () => {
     expect(replaced.pool).toBe('other')
     expect(replaced.apiKeyConfigured).toBe(true)
     expect(JSON.stringify(replaced)).not.toContain(KEY)
+  })
+
+  it('floors Differently create TTL below 2h up to two hours', async () => {
+    const paths = await layout(
+      { baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab', projectId: PROJECT },
+      { image: IMAGE, memory: 4096, ttl: '30m' },
+    )
+    const runtime = await requireDifferentlyRuntime(paths, {})
+    expect(runtime.ttlSeconds).toBe(7200)
+    expect(runtime.ttl).toBe('2h')
+  })
+
+  it('keeps an explicit Differently TTL at or above 2h', async () => {
+    const paths = await layout(
+      { baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'lab', projectId: PROJECT },
+      { image: IMAGE, memory: 4096, ttl: '4h' },
+    )
+    const runtime = await requireDifferentlyRuntime(paths, {})
+    expect(runtime.ttlSeconds).toBe(14_400)
+    expect(runtime.ttl).toBe('4h')
+  })
+
+  it('wraps Differently exec in bash so pipefail does not depend on /bin/sh', async () => {
+    const bodies: string[] = []
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body))
+      return jsonResponse(200, { exitCode: 0, stdout: 'ok', stderr: '' })
+    })
+    const client = new DifferentlyClient('http://127.0.0.1:9', KEY, fetchImpl as typeof fetch)
+    await client.exec(HOST_ID, 'set -o pipefail; printf hi')
+    const payload = JSON.parse(bodies[0] ?? '{}') as { command: string }
+    expect(payload.command.startsWith('bash -o pipefail -c ')).toBe(true)
+    expect(payload.command).toContain('set -o pipefail; printf hi')
+  })
+
+  it('maps pool credential rejection to a clear non-retry action', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(401, {
+      error: { code: 'unauthorized', message: 'blaxel: credentials were rejected; check the pool\'s credential reference' },
+    }))
+    const client = new DifferentlyClient('http://127.0.0.1:9', KEY, fetchImpl as typeof fetch)
+    await expect(client.getSandbox(HOST_ID)).rejects.toMatchObject({
+      message: POOL_CREDENTIAL_REJECTED_MESSAGE,
+      localFallback: false,
+    })
+  })
+
+  it('reuses one preview port while waitReady retries health', async () => {
+    const previewToken = 'retry-preview-token'
+    const previewUrl = `https://preview.example/session?bl_preview_token=${previewToken}`
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'blaxel', projectId: PROJECT })
+    await writeFile(paths.bindingsPath, JSON.stringify({
+      version: 1,
+      bindings: [{
+        sessionId: 'remote-session',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        hostId: HOST_ID,
+        cwd: '/workspace',
+        workspaceRoot: '/workspace',
+        sourceRoot: '/repo',
+        startedAt: 1,
+        workspace: 'dsh',
+        environment: 'production',
+        provenance: { repoRoot: '/repo', cwd: '/repo', remoteCwd: '/workspace', fileCount: 1, skippedSensitive: 0, archiveBytes: 7 },
+        cloud: {
+          phase: 'remote', controlToken: 'c'.repeat(64), initialSeq: 0, initialHash: 'd'.repeat(64),
+          localOrigin: 'http://127.0.0.1:3080', continueTask: false,
+        },
+      }],
+    }))
+    let healthAttempts = 0
+    let portCalls = 0
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && href.endsWith('/ports')) {
+        portCalls += 1
+        return jsonResponse(200, { port: PREVIEW_PORT, url: previewUrl })
+      }
+      if (href.includes('/blaxel/api/cloud-control')) {
+        healthAttempts += 1
+        if (healthAttempts < 3) return jsonResponse(503, { ok: false, error: 'starting' })
+        return jsonResponse(200, { ok: true })
+      }
+      if (href.endsWith('/exec')) {
+        return jsonResponse(200, { exitCode: 0, stdout: 'running', stderr: '' })
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
+    })
+    const provider = new DifferentlyCloudHostProvider({ ...paths, fetchImpl: fetchImpl as typeof fetch })
+    await provider.waitReady(provider.connect('remote-session', 'missing'))
+    expect(healthAttempts).toBe(3)
+    expect(portCalls).toBe(1)
+  })
+
+  it('does not keep polling waitReady after pool credentials are rejected', async () => {
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'blaxel', projectId: PROJECT })
+    await writeFile(paths.bindingsPath, JSON.stringify({
+      version: 1,
+      bindings: [{
+        sessionId: 'remote-session',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        hostId: HOST_ID,
+        cwd: '/workspace',
+        workspaceRoot: '/workspace',
+        sourceRoot: '/repo',
+        startedAt: 1,
+        workspace: 'dsh',
+        environment: 'production',
+        provenance: { repoRoot: '/repo', cwd: '/repo', remoteCwd: '/workspace', fileCount: 1, skippedSensitive: 0, archiveBytes: 7 },
+        cloud: {
+          phase: 'remote', controlToken: 'c'.repeat(64), initialSeq: 0, initialHash: 'd'.repeat(64),
+          localOrigin: 'http://127.0.0.1:3080', continueTask: false,
+        },
+      }],
+    }))
+    let portCalls = 0
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'POST' && String(url).endsWith('/ports')) {
+        portCalls += 1
+        return jsonResponse(401, {
+          error: { code: 'unauthorized', message: 'blaxel: credentials were rejected; check the pool\'s credential reference' },
+        })
+      }
+      return jsonResponse(500, { error: { code: 'internal', message: 'unexpected' } })
+    })
+    const provider = new DifferentlyCloudHostProvider({ ...paths, fetchImpl: fetchImpl as typeof fetch })
+    await expect(provider.waitReady(provider.connect('remote-session', 'missing'))).rejects.toThrow(POOL_CREDENTIAL_REJECTED_MESSAGE)
+    expect(portCalls).toBe(1)
   })
 })
