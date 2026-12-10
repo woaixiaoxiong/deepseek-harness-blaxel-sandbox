@@ -2,6 +2,7 @@ import { draftRequest } from './cloud/draft.js'
 import { returnLanding } from './web/return-landing.js'
 import { cloudHandoff } from './cloud.js'
 import { cloudHostProvider } from './cloud-host/index.js'
+import { differentlyOptionsFrom, differentlyPublicStatus, saveDifferentlySettings } from './differently-settings.js'
 import { SANDBOX_GONE } from './runtime/service.js'
 import '@deepseek-ai/dsh-client-connection'
 import type { BlaxelHttpRequest, BlaxelHttpResponse, BlaxelWebContext } from './web/context.js'
@@ -17,6 +18,7 @@ import {
   readReconnectRequest,
   readSessionRequest,
   readCloudReturnRequest,
+  readDifferentlySettingsRequest,
   readWorkspaceRequest,
   routeAction,
   writeJson,
@@ -228,6 +230,7 @@ export function apply(ctx: BlaxelWebContext): void {
           ok: true,
           ...await cloudHostProvider(ctx).status(),
           settings: await ctx.blaxelSessions.settingsStatus(),
+          differently: await differentlyPublicStatus(differentlyOptionsFrom(ctx)),
         })
       }
       if (action === 'check' && req.method === 'POST') {
@@ -264,6 +267,15 @@ export function apply(ctx: BlaxelWebContext): void {
       if (action === 'divergence' && req.method === 'POST') return await handleDivergence(req, res, ctx)
       if (action === 'sync-local' && req.method === 'POST') return await handleSyncLocal(req, res, ctx)
       if (action === 'close' && req.method === 'POST') return await handleClose(req, res, ctx)
+      if (action === 'differently' && req.method === 'POST') {
+        if (!permitsAction(req, 'differently')) return writeJson(res, 403, { ok: false, error: 'action-not-authorized' })
+        try {
+          const differently = await readDifferentlySettingsRequest(req)
+          return writeJson(res, 200, { ok: true, differently: await saveDifferentlySettings(differently, differentlyOptionsFrom(ctx)) })
+        } catch (error) {
+          return writeJson(res, 422, { ok: false, error: error instanceof Error ? error.message : 'Could not save Differently settings' })
+        }
+      }
       if (action === 'configure' && req.method === 'POST') {
         if (!permitsAction(req, 'configure')) return writeJson(res, 403, { ok: false, error: 'action-not-authorized' })
         try {

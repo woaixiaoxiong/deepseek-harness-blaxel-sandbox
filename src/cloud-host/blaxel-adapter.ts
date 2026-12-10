@@ -248,6 +248,14 @@ function parseFrozenTranscript(value: Record<string, unknown>): CloudFrozenTrans
   }
 }
 
+/**
+ * Unwired Blaxel direct adapter.
+ *
+ * The running cloud path is Differently: `cloud-host/index.ts` exports
+ * `cloudHostProvider` from `differently-adapter.ts`. This function stays so
+ * existing direct-adapter tests can still construct `BlaxelCloudHostProvider`.
+ * Move, review, and return do not call it.
+ */
 export function cloudHostProvider(ctx: { blaxelSessions: BlaxelSessionRuntime }): CloudHostProvider {
   return new BlaxelCloudHostProvider(ctx.blaxelSessions)
 }

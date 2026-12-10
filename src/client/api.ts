@@ -20,11 +20,22 @@ export interface LaunchProgress {
   error?: string
 }
 
+export interface DifferentlyPublicSettings {
+  baseUrl: string
+  image: string
+  images: string[]
+  pool: string
+  projectId: string
+  cpu: number
+  apiKeyConfigured: boolean
+}
+
 export interface LocalStatus {
   ok: true
   sandboxes: SandboxSessionStatus[]
   progress?: LaunchProgress
   settings: BlaxelSettingsStatus
+  differently?: DifferentlyPublicSettings
 }
 
 export interface SandboxDefaults {
@@ -179,7 +190,7 @@ export interface DivergenceSummary {
 type Action =
   | 'check' | 'open' | 'close' | 'move' | 'reconnect' | 'divergence' | 'sync-local' | 'configure' | 'workspace' | 'login' | 'logout' | 'test'
   | 'oauth-start' | 'oauth-poll' | 'oauth-complete' | 'install-skills' | 'mcp-login' | 'mcp-logout'
-  | 'model-readiness' | 'model-credential' | 'cloud-open' | 'review' | 'draft'
+  | 'model-readiness' | 'model-credential' | 'cloud-open' | 'review' | 'draft' | 'differently'
 type ApiSuccess = { ok: true }
 
 /** Turns the bridge's stable error codes into sentences; real messages pass through unchanged. */
@@ -305,6 +316,10 @@ export async function moveBlaxelChangesLocal(
     ...(resolutions === undefined ? {} : { resolutions }),
   })
   return { repoRoot: result.repoRoot, divergence: result.divergence }
+}
+
+export async function saveDifferentlySettings(input: { baseUrl: string; image: string; pool: string; projectId: string; apiKey?: string; cpu?: number }): Promise<DifferentlyPublicSettings> {
+  return (await call<ApiSuccess & { differently: DifferentlyPublicSettings }>('differently', 'differently', { differently: input })).differently
 }
 
 export async function saveBlaxelDefaults(defaults: SandboxDefaults): Promise<SandboxDefaults> {

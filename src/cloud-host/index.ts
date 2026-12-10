@@ -1,4 +1,5 @@
-export { cloudHostProvider } from './blaxel-adapter.js'
+export { cloudHostProvider } from './differently-adapter.js'
+export { BlaxelCloudHostProvider } from './blaxel-adapter.js'
 export { cloudResultReceiptStore, CloudResultReceiptStore } from './result-receipt.js'
 export type { CloudReturnReceipt } from './result-receipt.js'
 export { migrateFrozenTranscriptRoots, migratePersistedBindingRoots } from './session-migrate.js'

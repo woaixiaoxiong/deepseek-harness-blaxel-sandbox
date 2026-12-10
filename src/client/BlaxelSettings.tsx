@@ -11,6 +11,7 @@ import {
   logoutBlaxel,
   pollBlaxelBrowserLogin,
   saveBlaxelDefaults,
+  saveDifferentlySettings,
   switchBlaxelWorkspace,
   testBlaxelConnection,
   type SandboxDefaults,
@@ -160,6 +161,12 @@ export function BlaxelSettings(): ReactNode {
   const [browserWorkspace, setBrowserWorkspace] = useState('')
   const [defaults, setDefaults] = useState<SandboxDefaults>({ image: 'blaxel/ts-app:latest', memory: 4096, ttl: '1h', keepAlive: true })
   const [editingDefaults, setEditingDefaults] = useState(false)
+  const [differentlyUrl, setDifferentlyUrl] = useState('')
+  const [differentlyImage, setDifferentlyImage] = useState('')
+  const [differentlyPool, setDifferentlyPool] = useState('')
+  const [differentlyProject, setDifferentlyProject] = useState('')
+  const [differentlyKey, setDifferentlyKey] = useState('')
+  const [editingDifferently, setEditingDifferently] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -167,11 +174,17 @@ export function BlaxelSettings(): ReactNode {
       setStatus(next)
       setWorkspace(current => current === '' ? next.settings.connection.workspace ?? next.settings.connection.profiles[0] ?? '' : current)
       setDefaults(current => editingDefaults ? current : next.settings.defaults)
+      if (!editingDifferently && next.differently !== undefined) {
+        setDifferentlyUrl(next.differently.baseUrl)
+        setDifferentlyImage(next.differently.image || next.settings.defaults.image)
+        setDifferentlyPool(next.differently.pool)
+        setDifferentlyProject(next.differently.projectId)
+      }
       setRefreshError(undefined)
     } catch (cause) {
       setRefreshError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [editingDefaults])
+  }, [editingDefaults, editingDifferently])
 
   useEffect(() => {
     void refresh()
@@ -279,8 +292,30 @@ export function BlaxelSettings(): ReactNode {
   const authLocked = connection?.managedByEnvironment === true || running > 0
   const choices = status?.settings.choices ?? fallbackChoices
   const defaultsVerified = choices.verified
+  const differentlyImageOptions = [...new Set([
+    ...(status?.differently?.images ?? []),
+    ...(defaultsVerified ? choices.images.flatMap(item => item.available === false ? [] : [item.value]) : []),
+  ])]
+  const selectedDifferentlyImage = differentlyImageOptions.includes(differentlyImage)
+    ? differentlyImage
+    : (differentlyImageOptions[0] ?? differentlyImage)
   const skills = status?.settings.capabilities?.skills
   const mcp = status?.settings.capabilities?.mcp
+
+  const saveDifferently = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    await run('differently', 'Differently settings saved.', async () => {
+      await saveDifferentlySettings({
+        baseUrl: differentlyUrl,
+        image: selectedDifferentlyImage,
+        pool: differentlyPool,
+        projectId: differentlyProject,
+        ...(differentlyKey === '' ? {} : { apiKey: differentlyKey }),
+      })
+      setDifferentlyKey('')
+      setEditingDifferently(false)
+    })
+  }
 
   const saveDefaults = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -338,7 +373,36 @@ export function BlaxelSettings(): ReactNode {
       [data-blaxel-settings] button:disabled { background: var(--dsw-alias-button-primary-dimmed, rgba(127, 127, 127, 0.12)) !important; border-color: var(--dsw-alias-border-l1, transparent) !important; color: var(--dsw-alias-label-caption, #888) !important; cursor: not-allowed !important; opacity: 1; }
     `}</style>
     <h2 style={{ fontSize: 18, margin: '0 0 5px' }}>Blaxel</h2>
-    <p style={{ ...muted, fontSize: 13, margin: '0 0 18px' }}>Connect your account, configure new sandboxes, and manage sessions running on Blaxel.</p>
+    <p style={{ ...muted, fontSize: 13, margin: '0 0 18px' }}>Cloud sandboxes are scheduled through Differently. The pool name selects the provider.</p>
+
+    <section style={card}>
+      <SectionTitle title="Differently" detail="Address, project API key, project id, sandbox image, and the pool that should run new sandboxes. The key is not shown again after it is saved." />
+      <form onSubmit={event => void saveDifferently(event)} style={{ display: 'grid', gap: 12 }}>
+        <div style={{ alignItems: 'center', display: 'flex', gap: 8 }}>
+          <StatusPill ok={status?.differently?.apiKeyConfigured === true}>{status?.differently?.apiKeyConfigured === true ? 'API key saved' : 'API key not set'}</StatusPill>
+        </div>
+        <label style={label}>Differently address
+          <input autoComplete="off" required style={input} placeholder="https://differently.example" value={differentlyUrl} onChange={event => { setEditingDifferently(true); setDifferentlyUrl(event.target.value) }} />
+        </label>
+        <label style={label}>Project API key
+          <input autoComplete="off" style={input} type="password" placeholder={status?.differently?.apiKeyConfigured === true ? 'Saved — paste a new key to replace it' : 'Paste project API key'} value={differentlyKey} onChange={event => { setEditingDifferently(true); setDifferentlyKey(event.target.value) }} />
+        </label>
+        <label style={label}>Project id
+          <input autoComplete="off" required style={input} placeholder="prj_…" value={differentlyProject} onChange={event => { setEditingDifferently(true); setDifferentlyProject(event.target.value) }} />
+        </label>
+        <label style={label}>Sandbox image
+          {differentlyImageOptions.length === 0
+            ? <input autoComplete="off" required style={input} placeholder="sandbox/dsh-guobiao:tag" value={differentlyImage} onChange={event => { setEditingDifferently(true); setDifferentlyImage(event.target.value) }} />
+            : <select required style={input} value={selectedDifferentlyImage} onChange={event => { setEditingDifferently(true); setDifferentlyImage(event.target.value) }}>
+              {differentlyImageOptions.map(image => <option key={image} value={image}>{image}</option>)}
+            </select>}
+        </label>
+        <label style={label}>Pool
+          <input autoComplete="off" required style={input} placeholder="blaxel" value={differentlyPool} onChange={event => { setEditingDifferently(true); setDifferentlyPool(event.target.value) }} />
+        </label>
+        <button data-variant="primary" type="submit" style={{ ...primaryButton, justifySelf: 'start' }} disabled={busy !== undefined}>{busy === 'differently' ? 'Saving…' : 'Save Differently settings'}</button>
+      </form>
+    </section>
 
     <section style={card}>
       <SectionTitle title="Agent tools" detail="Optional Blaxel guidance and resource access for DeepSeek Harness agents." />

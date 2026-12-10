@@ -1,4 +1,7 @@
 import { Buffer } from 'node:buffer'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import type { BlaxelHttpRequest, BlaxelHttpResponse, BlaxelWebRoute } from '../src/web/context.js'
@@ -30,6 +33,47 @@ function response(): { res: BlaxelHttpResponse; status: () => number | undefined
     },
     status: () => code,
     body: () => payload,
+  }
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+async function differentlyFixture(fetchImpl: typeof fetch, withBinding = true) {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-differently-web-'))
+  const settingsPath = join(directory, 'differently.json')
+  const defaultsPath = join(directory, 'defaults.json')
+  const bindingsPath = join(directory, 'bindings.json')
+  await writeFile(settingsPath, JSON.stringify({
+    baseUrl: 'http://127.0.0.1:9', apiKey: 'test-project-key', image: 'sandbox/dsh-guobiao:test', pool: 'lab', projectId: 'prj_lab', cpu: 2,
+  }))
+  await writeFile(defaultsPath, JSON.stringify({ image: 'sandbox/dsh-guobiao:test', memory: 4096, ttl: '1h' }))
+  if (withBinding) {
+    const hostId = `sbx_${'a'.repeat(26)}`
+    await writeFile(bindingsPath, JSON.stringify({
+      version: 1,
+      bindings: [{
+        sessionId: 'remote-session',
+        sandboxName: hostId.replaceAll('_', '-'),
+        hostId,
+        cwd: '/workspace',
+        workspaceRoot: '/workspace',
+        sourceRoot: '/repo',
+        startedAt: 1,
+        workspace: 'dsh',
+        environment: 'production',
+        provenance: { repoRoot: '/repo', cwd: '/repo', remoteCwd: '/workspace', fileCount: 1, skippedSensitive: 0, archiveBytes: 10 },
+        cloud: {
+          phase: 'remote', controlToken: 'a'.repeat(64), initialSeq: 0, initialHash: 'b'.repeat(64),
+          localOrigin: 'http://127.0.0.1:3080', continueTask: false,
+        },
+      }],
+    }))
+  }
+  return {
+    differently: { settingsPath, defaultsPath, bindingsPath, fetchImpl },
+    cleanup: async () => { await rm(directory, { recursive: true, force: true }) },
   }
 }
 
@@ -193,29 +237,25 @@ describe('Blaxel Web routing', () => {
   it('reattaches a cloud host through the provider and opens its preview', async () => {
     let route: BlaxelWebRoute | undefined
     const reconnect = vi.fn(async () => 'ready')
-    const get = vi.fn(() => ({ runtime: { phase: 'ready' } }))
     const open = vi.fn(async () => ({ url: 'https://preview.example/session' }))
+    const fixture = await differentlyFixture(async () => jsonResponse(200, { id: `sbx_${'a'.repeat(26)}`, status: 'running' }))
     const ctx = {
       effect: (setup: () => unknown) => setup(),
       webServer: { register: (registered: BlaxelWebRoute) => { route = registered; return () => undefined } },
-      blaxelSessions: {
-        binding: () => ({ cloud: { phase: 'remote', localOrigin: 'http://127.0.0.1:3080' }, sourceRoot: '/repo', title: 'Moved', sandboxName: 'dsh-1' }),
-        reconnect,
-        get,
-        recreateMissing: vi.fn(),
-      },
+      differently: fixture.differently,
+      blaxelSessions: { reconnect, recreateMissing: vi.fn() },
     }
-    apply({ connection: { requestRejection: () => undefined }, blaxelCloud: { open }, ...ctx } as never)
-    if (route === undefined) throw new Error('Blaxel Web route was not registered')
-
-    const target = response()
-    await route.handler(request('reconnect', { sessionId: 'remote-session' }), target.res)
-    expect(target.status()).toBe(200)
-    expect(target.body()).toEqual({ ok: true, outcome: 'reconnected', url: 'https://preview.example/session' })
-    expect(reconnect).toHaveBeenCalledWith('remote-session')
-    expect(get).toHaveBeenCalledWith('remote-session')
-    expect(open).toHaveBeenCalledWith('remote-session')
-    expect(ctx.blaxelSessions.recreateMissing).not.toHaveBeenCalled()
+    try {
+      apply({ connection: { requestRejection: () => undefined }, blaxelCloud: { open }, ...ctx } as never)
+      if (route === undefined) throw new Error('Blaxel Web route was not registered')
+      const target = response()
+      await route.handler(request('reconnect', { sessionId: 'remote-session' }), target.res)
+      expect(target.status()).toBe(200)
+      expect(target.body()).toEqual({ ok: true, outcome: 'reconnected', url: 'https://preview.example/session' })
+      expect(open).toHaveBeenCalledWith('remote-session')
+      expect(reconnect).not.toHaveBeenCalled()
+      expect(ctx.blaxelSessions.recreateMissing).not.toHaveBeenCalled()
+    } finally { await fixture.cleanup() }
   })
 
   it('replaces a missing cloud host with the same Move once the user consents', async () => {
@@ -224,20 +264,19 @@ describe('Blaxel Web routing', () => {
     const discard = vi.fn(async () => undefined)
     const move = vi.fn(async () => ({ sessionId: 'remote-session', url: 'https://preview.example/new' }))
     const modelApi = readyModelApi()
+    const fixture = await differentlyFixture(async () => jsonResponse(404, { error: { code: 'not_found', message: 'sandbox not found' } }))
     const ctx = {
       effect: (setup: () => unknown) => setup(),
       webServer: { register: (registered: BlaxelWebRoute) => { route = registered; return () => undefined } },
+      differently: fixture.differently,
       ...modelApi,
       sessionController: {
         ...modelApi.sessionController,
         list: vi.fn(async () => ({ items: [{ sessionId: 'remote-session', running: false }] })),
       },
-      blaxelSessions: {
-        binding: () => ({ cloud: { phase: 'remote', localOrigin: 'http://127.0.0.1:3080' }, sourceRoot: '/repo', title: 'Moved' }),
-        reconnect: vi.fn(async () => 'missing'),
-        recreateMissing,
-      },
+      blaxelSessions: { recreateMissing },
     }
+    try {
     apply({ connection: { requestRejection: () => undefined }, blaxelCloud: { discard, move }, ...ctx } as never)
     if (route === undefined) throw new Error('Blaxel Web route was not registered')
 
@@ -253,14 +292,13 @@ describe('Blaxel Web routing', () => {
     expect(consented.status()).toBe(200)
     expect(consented.body()).toEqual({ ok: true, outcome: 'recreated', url: 'https://preview.example/new' })
     expect(discard).toHaveBeenCalledWith('remote-session')
-    expect(move).toHaveBeenCalledWith('remote-session', '/repo', 'http://127.0.0.1:3080', 'Moved')
+    expect(move).toHaveBeenCalledWith('remote-session', '/repo', 'http://127.0.0.1:3080', undefined)
     expect(recreateMissing).not.toHaveBeenCalled()
+    } finally { await fixture.cleanup() }
   })
 
   it('turns a cloud open WORKLOAD_UNAVAILABLE into sandbox-missing instead of 422', async () => {
     let route: BlaxelWebRoute | undefined
-    const reconnect = vi.fn(async () => 'ready')
-    const get = vi.fn(() => ({ runtime: { phase: 'ready' } }))
     const noteGone = vi.fn(async () => true)
     const discard = vi.fn(async () => undefined)
     const move = vi.fn(async () => ({ sessionId: 'remote-session', url: 'https://preview.example/new' }))
@@ -271,22 +309,19 @@ describe('Blaxel Web routing', () => {
       )
     })
     const modelApi = readyModelApi()
+    const fixture = await differentlyFixture(async () => jsonResponse(200, { id: `sbx_${'a'.repeat(26)}`, status: 'running' }))
     const ctx = {
       effect: (setup: () => unknown) => setup(),
       webServer: { register: (registered: BlaxelWebRoute) => { route = registered; return () => undefined } },
+      differently: fixture.differently,
       ...modelApi,
       sessionController: {
         ...modelApi.sessionController,
         list: vi.fn(async () => ({ items: [{ sessionId: 'remote-session', running: false }] })),
       },
-      blaxelSessions: {
-        binding: () => ({ cloud: { phase: 'remote', localOrigin: 'http://127.0.0.1:3080' }, sourceRoot: '/repo', title: 'Moved' }),
-        reconnect,
-        get,
-        noteGone,
-        recreateMissing: vi.fn(),
-      },
+      blaxelSessions: { noteGone, recreateMissing: vi.fn() },
     }
+    try {
     apply({ connection: { requestRejection: () => undefined }, blaxelCloud: { open, discard, move }, ...ctx } as never)
     if (route === undefined) throw new Error('Blaxel Web route was not registered')
 
@@ -302,33 +337,37 @@ describe('Blaxel Web routing', () => {
     expect(consented.status()).toBe(200)
     expect(consented.body()).toEqual({ ok: true, outcome: 'recreated', url: 'https://preview.example/new' })
     expect(discard).toHaveBeenCalledWith('remote-session')
-    expect(move).toHaveBeenCalledWith('remote-session', '/repo', 'http://127.0.0.1:3080', 'Moved')
+    expect(move).toHaveBeenCalledWith('remote-session', '/repo', 'http://127.0.0.1:3080', undefined)
+    } finally { await fixture.cleanup() }
   })
 
   it('reports host status through the provider and leaves login settings local', async () => {
     let route: BlaxelWebRoute | undefined
-    const status = vi.fn(async () => ({ sandboxes: [{ sessionId: 'remote-session', state: 'ready', cloud: { phase: 'remote' } }] }))
     const settingsStatus = vi.fn(async () => ({ connection: { authenticated: true, source: 'cli' } }))
     const prepare = vi.fn()
+    const fixture = await differentlyFixture(async () => jsonResponse(500, { error: { code: 'internal', message: 'unused' } }), false)
     const ctx = {
       effect: (setup: () => unknown) => setup(),
       webServer: { register: (registered: BlaxelWebRoute) => { route = registered; return () => undefined } },
-      blaxelSessions: { status, settingsStatus, prepare, binding: () => undefined },
+      differently: fixture.differently,
+      blaxelSessions: { settingsStatus, prepare, binding: () => undefined },
     }
-    apply({ connection: { requestRejection: () => undefined }, blaxelCloud: {}, ...ctx } as never)
-    if (route === undefined) throw new Error('Blaxel Web route was not registered')
-
-    const target = response()
-    await route.handler(request('status', {}, 'GET'), target.res)
-    expect(target.status()).toBe(200)
-    expect(target.body()).toEqual({
-      ok: true,
-      sandboxes: [{ sessionId: 'remote-session', state: 'ready', cloud: { phase: 'remote' } }],
-      settings: { connection: { authenticated: true, source: 'cli' } },
-    })
-    expect(status).toHaveBeenCalledOnce()
-    expect(settingsStatus).toHaveBeenCalledOnce()
-    expect(prepare).not.toHaveBeenCalled()
+    try {
+      apply({ connection: { requestRejection: () => undefined }, blaxelCloud: {}, ...ctx } as never)
+      if (route === undefined) throw new Error('Blaxel Web route was not registered')
+      const target = response()
+      await route.handler(request('status', {}, 'GET'), target.res)
+      expect(target.status()).toBe(200)
+      expect(target.body()).toEqual({
+        ok: true,
+        sandboxes: [],
+        settings: { connection: { authenticated: true, source: 'cli' } },
+        differently: { baseUrl: 'http://127.0.0.1:9', image: 'sandbox/dsh-guobiao:test', images: ['sandbox/dsh-guobiao:test'], pool: 'lab', projectId: 'prj_lab', cpu: 2, apiKeyConfigured: true },
+      })
+      expect(JSON.stringify(target.body())).not.toContain('test-project-key')
+      expect(settingsStatus).toHaveBeenCalledOnce()
+      expect(prepare).not.toHaveBeenCalled()
+    } finally { await fixture.cleanup() }
   })
 
   it('refuses to move changes home while the session is still running a turn', async () => {
