@@ -299,6 +299,57 @@ describe('Differently cloud host', () => {
     expect(ports).toEqual([{ port: 5173 }])
   })
 
+  it('keeps the preview credential query string on the health check', async () => {
+    const previewToken = 'test-preview-token'
+    const previewUrl = `https://preview.example/session?bl_preview_token=${previewToken}`
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'blaxel', projectId: PROJECT })
+    await writeFile(paths.bindingsPath, JSON.stringify({
+      version: 1,
+      bindings: [{
+        sessionId: 'remote-session',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        hostId: HOST_ID,
+        cwd: '/workspace',
+        workspaceRoot: '/workspace',
+        sourceRoot: '/repo',
+        startedAt: 1,
+        workspace: 'dsh',
+        environment: 'production',
+        provenance: { repoRoot: '/repo', cwd: '/repo', remoteCwd: '/workspace', fileCount: 1, skippedSensitive: 0, archiveBytes: 7 },
+        cloud: {
+          phase: 'remote', controlToken: 'c'.repeat(64), initialSeq: 0, initialHash: 'd'.repeat(64),
+          localOrigin: 'http://127.0.0.1:3080', continueTask: false,
+        },
+      }],
+    }))
+    const healthUrls: string[] = []
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && href.endsWith('/ports')) {
+        return jsonResponse(200, { port: PREVIEW_PORT, url: previewUrl })
+      }
+      if (href.includes('/blaxel/api/cloud-control')) {
+        healthUrls.push(href)
+        const command = new Headers(init?.headers).get('x-dsh-cloud-command')
+        if (command !== 'health') return jsonResponse(500, { ok: false, error: 'unexpected command' })
+        const target = new URL(href)
+        if (target.searchParams.get('bl_preview_token') !== previewToken) {
+          return jsonResponse(401, { error: { code: 'AUTHENTICATION_REQUIRED', message: 'Stop. No credential.' } })
+        }
+        return jsonResponse(200, { ok: true })
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
+    })
+    const provider = new DifferentlyCloudHostProvider({ ...paths, fetchImpl: fetchImpl as typeof fetch })
+    await provider.waitReady(provider.connect('remote-session', 'missing'))
+    expect(healthUrls).toHaveLength(1)
+    const health = new URL(healthUrls[0] ?? '')
+    expect(health.pathname).toBe('/session/blaxel/api/cloud-control')
+    expect(health.searchParams.get('bl_preview_token')).toBe(previewToken)
+    expect(health.search).not.toBe('')
+  })
+
   it('saves Differently settings without returning the project API key', async () => {
     directory = await mkdtemp(join(tmpdir(), 'dsh-differently-settings-'))
     const settingsPath = join(directory, 'differently.json')

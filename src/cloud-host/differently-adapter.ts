@@ -75,11 +75,16 @@ function hostIdOf(binding: PersistedSandboxBinding): string {
   return id
 }
 
+/**
+ * Preview health and other control calls stay on the preview address.
+ * Blaxel's preview URL carries its credential in the query string
+ * (`bl_preview_token`). Dropping that query makes the preview gateway
+ * reject the request. The fragment is not a credential and is not sent.
+ */
 function controlUrl(base: string): string {
   const url = new URL(base)
   const prefix = url.pathname.replace(/\/$/, '')
   url.pathname = `${prefix}/blaxel/api/cloud-control`
-  url.search = ''
   url.hash = ''
   return url.toString()
 }
