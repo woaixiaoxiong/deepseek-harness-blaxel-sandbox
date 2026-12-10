@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 const DEFAULT_CLOUD_TTL = '1h'
 const MIN_SANDBOX_MEMORY = 512
@@ -40,6 +41,8 @@ export interface DifferentlyRuntimeOptions {
   settingsPath?: string
   defaultsPath?: string
   bindingsPath?: string
+  /** Blaxel CLI config. Defaults to ~/.blaxel/config.yaml. */
+  blaxelConfigPath?: string
   fetchImpl?: typeof fetch
   snapshotWorktree?: (cwd: string) => Promise<import('./web/workspace-snapshot.js').GitWorkspaceSnapshot>
 }
@@ -88,6 +91,7 @@ export interface DifferentlyRuntimeConfig {
 
 const IMAGE = /^[^\s\0]{1,256}$/
 const POOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
+const BLAXEL_WORKSPACE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/
 const API_KEY = /^[^\s\0]{1,512}$/
 
@@ -123,6 +127,42 @@ export function redactSecret(text: string, secret: string | undefined): string {
 function optionalEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const value = env[name]?.trim()
   return value === undefined || value === '' ? undefined : value
+}
+
+/**
+ * Workspace the guest must match against the preview edge.
+ * `BL_WORKSPACE` wins, then the workspace selected in the Blaxel CLI login.
+ * An empty result fails. There is no built-in name.
+ */
+export async function requireBlaxelWorkspace(env: NodeJS.ProcessEnv = process.env, configPath?: string): Promise<string> {
+  const fromEnv = optionalEnv(env, 'BL_WORKSPACE')
+  if (fromEnv !== undefined) return validBlaxelWorkspace(fromEnv)
+  const path = configPath ?? join(homedir(), '.blaxel', 'config.yaml')
+  let parsed: unknown
+  try {
+    parsed = parseYaml(await readFile(path, 'utf8'))
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      throw new DifferentlyConfigError('Blaxel workspace name is not configured')
+    }
+    throw new DifferentlyConfigError('Saved Blaxel login could not be read')
+  }
+  const selected = cliWorkspace(parsed)
+  if (selected === undefined) throw new DifferentlyConfigError('Blaxel workspace name is not configured')
+  return validBlaxelWorkspace(selected)
+}
+
+function validBlaxelWorkspace(value: string): string {
+  if (!BLAXEL_WORKSPACE.test(value)) throw new DifferentlyConfigError('Use a valid Blaxel workspace name')
+  return value
+}
+
+function cliWorkspace(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const context = (value as { context?: unknown }).context
+  if (typeof context !== 'object' || context === null || Array.isArray(context)) return undefined
+  const workspace = (context as { workspace?: unknown }).workspace
+  return typeof workspace === 'string' ? optionalEnv({ BL_WORKSPACE: workspace }, 'BL_WORKSPACE') : undefined
 }
 
 /** `DSH_DIFFERENTLY_POOL`, then the saved pool, then `blaxel`. */

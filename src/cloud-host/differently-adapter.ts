@@ -4,6 +4,7 @@ import {
   differentlyOptionsFrom,
   differentlySandboxCreateBody,
   redactSecret,
+  requireBlaxelWorkspace,
   requireDifferentlyRuntime,
   type DifferentlyRuntimeConfig,
   type DifferentlyRuntimeOptions,
@@ -34,7 +35,6 @@ import { DifferentlyApiError, DifferentlyClient, SANDBOX_GONE_MESSAGE } from './
 import { PREVIEW_PORT, bootDifferentlyGuest, differentlyGuestRunning, prepareDifferentlyWorkspace } from './differently-boot.js'
 
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/
-const WORKSPACE = 'dsh'
 const progressByStore = new Map<string, LaunchProgress | undefined>()
 let opening = false
 
@@ -138,6 +138,7 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   async bindHost(prepared: PreparedCloudHost, sessionId: string, title: string | undefined, cloud: CloudBinding): Promise<BoundCloudHost> {
     const host = this.prepared(prepared)
     if (this.store().get(sessionId) !== undefined) throw new Error('This session already has a sandbox runtime')
+    const workspace = await this.workspaceName()
     const binding: PersistedSandboxBinding = {
       ...(title === undefined ? {} : { title }),
       sessionId,
@@ -148,7 +149,7 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
       workspaceRoot: host.workspaceRoot,
       sourceRoot: host.files.repoRoot,
       startedAt: Date.now(),
-      workspace: WORKSPACE,
+      workspace,
       environment: 'production',
       provenance: {
         repoRoot: host.files.repoRoot,
@@ -164,7 +165,7 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
     }
     this.store().save(binding)
     await removeGitWorkspaceSnapshot(host.files)
-    return new DifferentlyBoundHost(sessionId, host.sandboxName, WORKSPACE, host.remoteCwd)
+    return new DifferentlyBoundHost(sessionId, host.sandboxName, workspace, host.remoteCwd)
   }
 
   async attachHost(sessionId: string): Promise<{ attachment: 'ready' | 'missing'; state: CloudHostState }> {
@@ -219,7 +220,8 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   async bootAgent(host: CloudSessionHandle, seed: CloudAgentSeed, settings: Record<string, unknown>, env: Record<string, string>): Promise<void> {
     const config = await requireDifferentlyRuntime(this.options)
     const binding = this.connectedBinding(host)
-    await bootDifferentlyGuest(this.client(config), hostIdOf(binding), seed, settings, env, config)
+    const workspace = await this.workspaceName()
+    await bootDifferentlyGuest(this.client(config), hostIdOf(binding), { ...seed, workspace }, settings, env, config)
   }
 
   async readWorkspaceText(host: CloudSessionHandle, relativePath: string): Promise<string | undefined> {
@@ -400,6 +402,10 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
 
   private bindingsPath(): string {
     return this.options.bindingsPath ?? defaultBindingStorePath()
+  }
+
+  private workspaceName(): Promise<string> {
+    return requireBlaxelWorkspace(process.env, this.options.blaxelConfigPath)
   }
 
   private client(config: DifferentlyRuntimeConfig): DifferentlyClient {

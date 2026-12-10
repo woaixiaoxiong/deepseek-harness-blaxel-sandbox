@@ -4,6 +4,14 @@ import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CloudAgentSeed } from '../src/cloud-host/provider.js'
+
+const bootGuest = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<{ url: string }>>(async () => ({ url: 'https://preview.example/session' })))
+vi.mock('../src/cloud-host/differently-boot.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/cloud-host/differently-boot.js')>()
+  return { ...actual, bootDifferentlyGuest: bootGuest }
+})
+
 import { DifferentlyCloudHostProvider } from '../src/cloud-host/differently-adapter.js'
 import { PREVIEW_PORT } from '../src/cloud-host/differently-boot.js'
 import { differentlyPublicStatus, saveDifferentlySettings } from '../src/differently-settings.js'
@@ -348,6 +356,51 @@ describe('Differently cloud host', () => {
     expect(health.pathname).toBe('/session/blaxel/api/cloud-control')
     expect(health.searchParams.get('bl_preview_token')).toBe(previewToken)
     expect(health.search).not.toBe('')
+  })
+
+  it('boots the guest seed with the configured Blaxel workspace', async () => {
+    const configured = 'tt-412404'
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'blaxel', projectId: PROJECT })
+    const blaxelConfigPath = join(directory, 'blaxel-config.yaml')
+    await writeFile(blaxelConfigPath, `context:\n  workspace: ${configured}\n`)
+    await writeFile(paths.bindingsPath, JSON.stringify({
+      version: 1,
+      bindings: [{
+        sessionId: 'remote-session',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        hostId: HOST_ID,
+        cwd: '/workspace',
+        workspaceRoot: '/workspace',
+        sourceRoot: '/repo',
+        startedAt: 1,
+        workspace: 'stored-name',
+        environment: 'production',
+        provenance: { repoRoot: '/repo', cwd: '/repo', remoteCwd: '/workspace', fileCount: 1, skippedSensitive: 0, archiveBytes: 7 },
+        cloud: {
+          phase: 'remote', controlToken: 'c'.repeat(64), initialSeq: 0, initialHash: 'd'.repeat(64),
+          localOrigin: 'http://127.0.0.1:3080', continueTask: false,
+        },
+      }],
+    }))
+    const previous = process.env.BL_WORKSPACE
+    delete process.env.BL_WORKSPACE
+    bootGuest.mockClear()
+    try {
+      const provider = new DifferentlyCloudHostProvider({ ...paths, blaxelConfigPath })
+      const requested = {
+        session: { meta: { id: 'remote-session', cwd: '/workspace' }, events: [], inheritedEventCount: 0 },
+        localOrigin: 'http://127.0.0.1:3080',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        workspace: 'stored-name',
+      } as unknown as CloudAgentSeed
+      await provider.bootAgent(provider.connect('remote-session', 'missing'), requested, {}, {})
+      expect(bootGuest).toHaveBeenCalledTimes(1)
+      const seed = bootGuest.mock.calls[0]?.[2] as CloudAgentSeed
+      expect(seed.workspace).toBe(configured)
+    } finally {
+      if (previous === undefined) delete process.env.BL_WORKSPACE
+      else process.env.BL_WORKSPACE = previous
+    }
   })
 
   it('saves Differently settings without returning the project API key', async () => {
