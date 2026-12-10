@@ -138,8 +138,12 @@ export async function bootDifferentlyGuest(
   env: Record<string, string>,
   config: DifferentlyRuntimeConfig,
   archive: () => Promise<Uint8Array> = async () => new Uint8Array(await packageArchive()),
+  /** Reuse a preview URL already exposed for this sandbox (avoids a second POST /ports). */
+  previewUrl?: string,
 ): Promise<{ url: string }> {
-  const preview = await client.exposePort(sandboxId, PREVIEW_PORT)
+  const preview = previewUrl === undefined
+    ? await client.exposePort(sandboxId, PREVIEW_PORT)
+    : { port: PREVIEW_PORT, url: previewUrl }
   let origin: string
   try { origin = new URL(preview.url).origin } catch { throw new Error('Differently did not provide an address for port 5173') }
   if (!preview.url.startsWith('https://')) throw new Error('Differently did not provide an https address for port 5173')

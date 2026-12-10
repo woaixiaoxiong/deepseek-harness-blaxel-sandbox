@@ -12,7 +12,7 @@ vi.mock('../src/cloud-host/differently-boot.js', async (importOriginal) => {
   return { ...actual, bootDifferentlyGuest: bootGuest }
 })
 
-import { DifferentlyCloudHostProvider } from '../src/cloud-host/differently-adapter.js'
+import { DifferentlyCloudHostProvider, clearDifferentlyPreviewCache } from '../src/cloud-host/differently-adapter.js'
 import { PREVIEW_PORT } from '../src/cloud-host/differently-boot.js'
 import { DifferentlyClient, POOL_CREDENTIAL_REJECTED_MESSAGE } from '../src/cloud-host/differently-client.js'
 import { differentlyPublicStatus, requireDifferentlyRuntime, saveDifferentlySettings } from '../src/differently-settings.js'
@@ -34,6 +34,7 @@ describe('Differently cloud host', () => {
   let directory = ''
 
   afterEach(async () => {
+    clearDifferentlyPreviewCache()
     if (directory !== '') await rm(directory, { recursive: true, force: true })
     directory = ''
   })
@@ -362,6 +363,7 @@ describe('Differently cloud host', () => {
 
   it('boots the guest seed with the configured Blaxel workspace', async () => {
     const configured = 'tt-412404'
+    const previewUrl = 'https://preview.example/session?bl_preview_token=boot-token'
     const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'blaxel', projectId: PROJECT })
     const blaxelConfigPath = join(directory, 'blaxel-config.yaml')
     await writeFile(blaxelConfigPath, `context:\n  workspace: ${configured}\n`)
@@ -387,8 +389,14 @@ describe('Differently cloud host', () => {
     const previous = process.env.BL_WORKSPACE
     delete process.env.BL_WORKSPACE
     bootGuest.mockClear()
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'POST' && String(url).endsWith('/ports')) {
+        return jsonResponse(200, { port: PREVIEW_PORT, url: previewUrl })
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
+    })
     try {
-      const provider = new DifferentlyCloudHostProvider({ ...paths, blaxelConfigPath })
+      const provider = new DifferentlyCloudHostProvider({ ...paths, blaxelConfigPath, fetchImpl: fetchImpl as typeof fetch })
       const requested = {
         session: { meta: { id: 'remote-session', cwd: '/workspace' }, events: [], inheritedEventCount: 0 },
         localOrigin: 'http://127.0.0.1:3080',
@@ -399,6 +407,7 @@ describe('Differently cloud host', () => {
       expect(bootGuest).toHaveBeenCalledTimes(1)
       const seed = bootGuest.mock.calls[0]?.[2] as CloudAgentSeed
       expect(seed.workspace).toBe(configured)
+      expect(bootGuest.mock.calls[0]?.[7]).toBe(previewUrl)
     } finally {
       if (previous === undefined) delete process.env.BL_WORKSPACE
       else process.env.BL_WORKSPACE = previous
@@ -520,6 +529,66 @@ describe('Differently cloud host', () => {
     await provider.waitReady(provider.connect('remote-session', 'missing'))
     expect(healthAttempts).toBe(3)
     expect(portCalls).toBe(1)
+  })
+
+  it('reuses one preview port across boot, waitReady, start, and openPreview', async () => {
+    const previewToken = 'shared-preview-token'
+    const previewUrl = `https://preview.example/session?bl_preview_token=${previewToken}`
+    const paths = await layout({ baseUrl: 'http://127.0.0.1:9', apiKey: KEY, image: IMAGE, pool: 'blaxel', projectId: PROJECT })
+    const blaxelConfigPath = join(directory, 'blaxel-config.yaml')
+    await writeFile(blaxelConfigPath, 'context:\n  workspace: tt-412404\n')
+    await writeFile(paths.bindingsPath, JSON.stringify({
+      version: 1,
+      bindings: [{
+        sessionId: 'remote-session',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        hostId: HOST_ID,
+        cwd: '/workspace',
+        workspaceRoot: '/workspace',
+        sourceRoot: '/repo',
+        startedAt: 1,
+        workspace: 'dsh',
+        environment: 'production',
+        provenance: { repoRoot: '/repo', cwd: '/repo', remoteCwd: '/workspace', fileCount: 1, skippedSensitive: 0, archiveBytes: 7 },
+        cloud: {
+          phase: 'preparing', controlToken: 'c'.repeat(64), initialSeq: 0, initialHash: 'd'.repeat(64),
+          localOrigin: 'http://127.0.0.1:3080', continueTask: false,
+        },
+      }],
+    }))
+    let portCalls = 0
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && href.endsWith('/ports')) {
+        portCalls += 1
+        return jsonResponse(200, { port: PREVIEW_PORT, url: previewUrl })
+      }
+      if (href.includes('/blaxel/api/cloud-control')) return jsonResponse(200, { ok: true })
+      return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
+    })
+    const previous = process.env.BL_WORKSPACE
+    delete process.env.BL_WORKSPACE
+    bootGuest.mockClear()
+    try {
+      const provider = new DifferentlyCloudHostProvider({ ...paths, blaxelConfigPath, fetchImpl: fetchImpl as typeof fetch })
+      const host = provider.connect('remote-session', 'missing')
+      const requested = {
+        session: { meta: { id: 'remote-session', cwd: '/workspace' }, events: [], inheritedEventCount: 0 },
+        localOrigin: 'http://127.0.0.1:3080',
+        sandboxName: HOST_ID.replaceAll('_', '-'),
+        workspace: 'dsh',
+      } as unknown as CloudAgentSeed
+      await provider.bootAgent(host, requested, {}, {})
+      await provider.waitReady(host)
+      await provider.startAgent(host)
+      await expect(provider.openPreview(host)).resolves.toEqual({ url: previewUrl })
+      expect(portCalls).toBe(1)
+      expect(bootGuest.mock.calls[0]?.[7]).toBe(previewUrl)
+    } finally {
+      if (previous === undefined) delete process.env.BL_WORKSPACE
+      else process.env.BL_WORKSPACE = previous
+    }
   })
 
   it('does not keep polling waitReady after pool credentials are rejected', async () => {

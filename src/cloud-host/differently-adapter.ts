@@ -47,9 +47,15 @@ export const DIFFERENTLY_POLL_MAX_MS = 1_000
 export const DIFFERENTLY_PROCESS_CHECK_MS = 5_000
 export const DIFFERENTLY_WAIT_READY_MS = 60_000
 export const DIFFERENTLY_WAIT_RUNNING_MS = 120_000
+/**
+ * Share one Differently POST /ports result across boot → waitReady → start → openPreview.
+ * cloudHostProvider() builds a fresh adapter per call, so this lives at module scope.
+ */
+export const DIFFERENTLY_PREVIEW_CACHE_MS = 10 * 60 * 1000
 
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/
 const progressByStore = new Map<string, LaunchProgress | undefined>()
+const previewUrlBySandbox = new Map<string, { url: string; at: number }>()
 let opening = false
 
 class DifferentlyPreparedHost implements PreparedCloudHost {
@@ -144,6 +150,7 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
 
   async discardPrepared(prepared: PreparedCloudHost): Promise<void> {
     const host = this.prepared(prepared)
+    previewUrlBySandbox.delete(host.sandboxId)
     const config = await requireDifferentlyRuntime(this.options)
     await this.client(config).deleteSandbox(host.sandboxId)
     await removeGitWorkspaceSnapshot(host.files)
@@ -235,7 +242,8 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
     const config = await requireDifferentlyRuntime(this.options)
     const binding = this.connectedBinding(host)
     const workspace = await this.workspaceName()
-    await bootDifferentlyGuest(this.client(config), hostIdOf(binding), { ...seed, workspace }, settings, env, config)
+    const preview = await this.previewUrl(host)
+    await bootDifferentlyGuest(this.client(config), hostIdOf(binding), { ...seed, workspace }, settings, env, config, undefined, preview)
   }
 
   async readWorkspaceText(host: CloudSessionHandle, relativePath: string): Promise<string | undefined> {
@@ -271,8 +279,11 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
         if (error instanceof Error && error.message === SANDBOX_GONE_MESSAGE) throw error
         if (error instanceof Error && error.message === POOL_CREDENTIAL_REJECTED_MESSAGE) throw error
         if (isUnrecoverableOpenError(error)) throw error
-        // Port expose can mint a new preview URL; drop the cache only when expose itself failed.
-        if (previewUrl === undefined || isPreviewExposeError(error)) previewUrl = undefined
+        // Only drop the URL when expose itself failed; health/start failures keep the cached ports result.
+        if (isPreviewExposeError(error)) {
+          this.forgetPreview(host)
+          previewUrl = undefined
+        }
         const now = Date.now()
         if (now >= deadline) throw error
         if (now >= nextProcessCheck) {
@@ -290,14 +301,11 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
   }
 
   async openPreview(host: CloudSessionHandle): Promise<{ url: string }> {
-    const config = await requireDifferentlyRuntime(this.options)
-    const binding = this.connectedBinding(host)
     try {
-      const preview = await this.client(config).exposePort(hostIdOf(binding), PREVIEW_PORT)
-      return { url: preview.url }
+      return { url: await this.previewUrl(host) }
     } catch (error) {
-      if (error instanceof DifferentlyApiError && (error.status === 404 || error.code === 'not_found')) throw new Error(SANDBOX_GONE_MESSAGE)
-      throw this.failClosed(error, config.apiKey)
+      if (error instanceof Error && error.message === SANDBOX_GONE_MESSAGE) throw error
+      throw error
     }
   }
 
@@ -376,8 +384,10 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
     const binding = this.binding(sessionId)
     if (binding === undefined) return
     try {
+      const id = hostIdOf(binding)
+      previewUrlBySandbox.delete(id)
       const config = await requireDifferentlyRuntime(this.options)
-      await this.client(config).deleteSandbox(hostIdOf(binding))
+      await this.client(config).deleteSandbox(id)
     } catch (error) {
       if (!(error instanceof DifferentlyApiError && (error.status === 404 || error.code === 'not_found'))) throw error
     }
@@ -458,12 +468,24 @@ export class DifferentlyCloudHostProvider implements CloudHostProvider {
     throw new Error('Differently sandbox stayed queued')
   }
 
+  private forgetPreview(host: CloudSessionHandle): void {
+    try {
+      previewUrlBySandbox.delete(hostIdOf(this.connectedBinding(host)))
+    } catch { /* binding may already be gone */ }
+  }
+
   private async previewUrl(host: CloudSessionHandle): Promise<string> {
     const config = await requireDifferentlyRuntime(this.options)
     const binding = this.connectedBinding(host)
+    const id = hostIdOf(binding)
+    const cached = previewUrlBySandbox.get(id)
+    if (cached !== undefined && Date.now() - cached.at < DIFFERENTLY_PREVIEW_CACHE_MS) return cached.url
     try {
-      return (await this.client(config).exposePort(hostIdOf(binding), PREVIEW_PORT)).url
+      const url = (await this.client(config).exposePort(id, PREVIEW_PORT)).url
+      previewUrlBySandbox.set(id, { url, at: Date.now() })
+      return url
     } catch (error) {
+      previewUrlBySandbox.delete(id)
       if (error instanceof DifferentlyApiError && (error.status === 404 || error.code === 'not_found')) throw new Error(SANDBOX_GONE_MESSAGE)
       throw this.failClosed(error, config.apiKey)
     }
@@ -556,8 +578,11 @@ function isUnrecoverableOpenError(error: unknown): boolean {
   return isPoolCredentialRejection(0, error.message)
 }
 
+/** True when Differently POST /ports (or its wrapper) failed — not a guest health miss. */
 function isPreviewExposeError(error: unknown): boolean {
-  return error instanceof DifferentlyApiError
+  if (error instanceof DifferentlyApiError) return true
+  if (!(error instanceof Error)) return false
+  return error.message === POOL_CREDENTIAL_REJECTED_MESSAGE || error.message === SANDBOX_GONE_MESSAGE
 }
 
 function parseFrozenTranscript(value: Record<string, unknown>): CloudFrozenTranscript {
@@ -571,6 +596,11 @@ function parseFrozenTranscript(value: Record<string, unknown>): CloudFrozenTrans
     ...(value.draft === undefined ? {} : { draft: value.draft as CloudFrozenTranscript['draft'] }),
     ...(value.continueTask === true ? { continueTask: true } : {}),
   }
+}
+
+/** Test helper: drop shared preview URLs between cases. */
+export function clearDifferentlyPreviewCache(): void {
+  previewUrlBySandbox.clear()
 }
 
 export function cloudHostProvider(ctx: object = {}): CloudHostProvider {
